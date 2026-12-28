@@ -2,15 +2,24 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 
+export const PRODUCTION_API_URL = 'https://sistemacasacoca-production.up.railway.app';
+
 export function obtenerBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.host;
+    const hostname = window.location.hostname;
     // Si se accede a través de un túnel público de desarrollo (Dev Tunnels / Codespaces)
     if (host.includes('-4200.')) {
       return `${window.location.protocol}//${host.replace('-4200.', '-8000.')}`;
     }
+    // Si se ejecuta en entorno local de desarrollo
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      return 'http://127.0.0.1:8000';
+    }
+    // En producción (Cloudflare Pages / dominio propio) apunta a Railway
+    return PRODUCTION_API_URL;
   }
-  return 'http://127.0.0.1:8000';
+  return PRODUCTION_API_URL;
 }
 
 @Injectable({

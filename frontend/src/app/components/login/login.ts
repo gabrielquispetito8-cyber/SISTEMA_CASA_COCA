@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
-import { AuthService } from '../../services/auth';
+import { AuthService, obtenerBaseUrl } from '../../services/auth';
 
 @Component({
   selector: 'app-login',
@@ -88,12 +88,12 @@ export class Login implements OnInit, OnDestroy {
     this.authService.verificarEstadoServidor().subscribe({
       next: () => {
         this.estadoServidor = 'online';
-        this.textoEstadoServidor = 'Conectado a Supabase Cloud';
+        this.textoEstadoServidor = 'Conectado a la Nube (Railway)';
         this.cdr.detectChanges();
       },
       error: () => {
         this.estadoServidor = 'offline';
-        this.textoEstadoServidor = 'API Python desconectada (puerto 8000)';
+        this.textoEstadoServidor = 'API desconectada';
         this.cdr.detectChanges();
       },
     });
@@ -180,8 +180,7 @@ export class Login implements OnInit, OnDestroy {
         this.cargando = false;
         this.tipoAlerta = 'error';
         if (err.status === 0) {
-          this.mensajeAlerta =
-            'No se pudo conectar con la API en http://127.0.0.1:8000. Verifica que el backend de Python esté encendido.';
+          this.mensajeAlerta = `No se pudo conectar con el servidor (${obtenerBaseUrl()}). Verifica tu conexión o el estado del backend.`;
         } else {
           this.mensajeAlerta = err.error?.detail || 'Usuario o contraseña incorrectos.';
         }
