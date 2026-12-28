@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { AuthService, obtenerBaseUrl } from './auth';
+import { AuthService, fechaBoliviaYYYYMMDD, obtenerBaseUrl } from './auth';
 
 @Injectable({
   providedIn: 'root',
@@ -359,6 +359,20 @@ export class ApiService {
     fecha_inicio?: string;
     fecha_fin?: string;
   }): Observable<any[]> {
+    const query = this.buildBitacoraQuery(filtros);
+    return this.http.get<any[]>(`${this.apiUrl}/bitacora/${query}`, this.getHeaders());
+  }
+
+  // =========================================================================
+  // DESCARGA DE REPORTES EXCEL (.XLSX)
+  // =========================================================================
+  private buildBitacoraQuery(filtros?: {
+    buscar?: string;
+    modulo?: string;
+    nivel?: string;
+    fecha_inicio?: string;
+    fecha_fin?: string;
+  }): string {
     const params: string[] = [];
     if (filtros?.buscar) params.push(`buscar=${encodeURIComponent(filtros.buscar)}`);
     if (filtros?.modulo && filtros.modulo !== 'TODOS') {
@@ -369,7 +383,127 @@ export class ApiService {
     }
     if (filtros?.fecha_inicio) params.push(`fecha_inicio=${filtros.fecha_inicio}`);
     if (filtros?.fecha_fin) params.push(`fecha_fin=${filtros.fecha_fin}`);
-    const query = params.length ? `?${params.join('&')}` : '';
-    return this.http.get<any[]>(`${this.apiUrl}/bitacora/${query}`, this.getHeaders());
+    return params.length ? `?${params.join('&')}` : '';
+  }
+
+  private buildQuery(entries: Array<[string, string | number | undefined]>): string {
+    const params = entries
+      .filter(([, val]) => val !== undefined && val !== '' && val !== 'TODOS' && val !== 'TODAS')
+      .map(([key, val]) => `${key}=${encodeURIComponent(String(val))}`);
+    return params.length ? `?${params.join('&')}` : '';
+  }
+
+  private getBlob(url: string): Observable<Blob> {
+    return this.http.get(url, {
+      ...this.getHeaders(),
+      responseType: 'blob',
+    });
+  }
+
+  descargarBlob(blob: Blob, nombreArchivo: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = nombreArchivo;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  descargarReporteVentasExcel(filtros?: {
+    fechaInicio?: string;
+    fechaFin?: string;
+    usuarioId?: number;
+    categoriaId?: number;
+    productoId?: number;
+    metodoPago?: string;
+  }): Observable<Blob> {
+    const query = this.buildQuery([
+      ['fecha_inicio', filtros?.fechaInicio],
+      ['fecha_fin', filtros?.fechaFin],
+      ['usuario_id', filtros?.usuarioId && filtros.usuarioId > 0 ? filtros.usuarioId : undefined],
+      ['categoria_id', filtros?.categoriaId && filtros.categoriaId > 0 ? filtros.categoriaId : undefined],
+      ['producto_id', filtros?.productoId && filtros.productoId > 0 ? filtros.productoId : undefined],
+      ['metodo_pago', filtros?.metodoPago],
+    ]);
+    return this.getBlob(`${this.apiUrl}/reportes/ventas-filtradas/excel${query}`);
+  }
+
+  descargarReporteInventarioExcel(filtros?: {
+    categoriaId?: number;
+    proveedorId?: number;
+    estadoStock?: string;
+    busqueda?: string;
+  }): Observable<Blob> {
+    const query = this.buildQuery([
+      ['categoria_id', filtros?.categoriaId && filtros.categoriaId > 0 ? filtros.categoriaId : undefined],
+      ['proveedor_id', filtros?.proveedorId && filtros.proveedorId > 0 ? filtros.proveedorId : undefined],
+      ['estado_stock', filtros?.estadoStock],
+      ['busqueda', filtros?.busqueda?.trim()],
+    ]);
+    return this.getBlob(`${this.apiUrl}/reportes/inventario-valorizado/excel${query}`);
+  }
+
+  descargarReporteTopProductosExcel(filtros?: {
+    fechaInicio?: string;
+    fechaFin?: string;
+    categoriaId?: number;
+    limit?: number;
+  }): Observable<Blob> {
+    const query = this.buildQuery([
+      ['fecha_inicio', filtros?.fechaInicio],
+      ['fecha_fin', filtros?.fechaFin],
+      ['categoria_id', filtros?.categoriaId && filtros.categoriaId > 0 ? filtros.categoriaId : undefined],
+      ['limit', filtros?.limit],
+    ]);
+    return this.getBlob(`${this.apiUrl}/reportes/productos-mas-vendidos/excel${query}`);
+  }
+
+  descargarHistorialVentasExcel(filtros?: {
+    buscar?: string;
+    estado?: string;
+    fechaDesde?: string;
+    fechaHasta?: string;
+  }): Observable<Blob> {
+    const query = this.buildQuery([
+      ['buscar', filtros?.buscar?.trim()],
+      ['estado', filtros?.estado],
+      ['fecha_desde', filtros?.fechaDesde],
+      ['fecha_hasta', filtros?.fechaHasta],
+    ]);
+    return this.getBlob(`${this.apiUrl}/ventas/exportar/excel${query}`);
+  }
+
+  descargarComprasExcel(filtros?: {
+    buscar?: string;
+    proveedor_id?: string | number;
+    estado?: string;
+    fecha_desde?: string;
+    fecha_hasta?: string;
+  }): Observable<Blob> {
+    const query = this.buildQuery([
+      ['buscar', filtros?.buscar?.trim()],
+      ['proveedor_id', filtros?.proveedor_id],
+      ['estado', filtros?.estado],
+      ['fecha_desde', filtros?.fecha_desde],
+      ['fecha_hasta', filtros?.fecha_hasta],
+    ]);
+    return this.getBlob(`${this.apiUrl}/inventario/compras/exportar/excel${query}`);
+  }
+
+  descargarBitacoraExcel(filtros?: {
+    buscar?: string;
+    modulo?: string;
+    nivel?: string;
+    fecha_inicio?: string;
+    fecha_fin?: string;
+  }): Observable<Blob> {
+    const query = this.buildBitacoraQuery(filtros);
+    return this.getBlob(`${this.apiUrl}/bitacora/exportar/excel${query}`);
+  }
+
+  hoyBoliviaISO(): string {
+    return fechaBoliviaYYYYMMDD();
   }
 }

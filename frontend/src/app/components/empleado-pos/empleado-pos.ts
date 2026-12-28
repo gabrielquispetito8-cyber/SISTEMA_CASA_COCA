@@ -176,9 +176,11 @@ export class EmpleadoPos implements OnInit {
       const coincideNombre = p.nombre && p.nombre.toLowerCase().includes(term);
       const coincideCodigo =
         p.codigo_barras && p.codigo_barras.toLowerCase().includes(term);
+      const coincideCodigoPkg =
+        p.codigo_barra_paquete && p.codigo_barra_paquete.toLowerCase().includes(term);
       const coincideDesc =
         p.descripcion && p.descripcion.toLowerCase().includes(term);
-      return coincideNombre || coincideCodigo || coincideDesc;
+      return coincideNombre || coincideCodigo || coincideCodigoPkg || coincideDesc;
     });
     this.cdr.detectChanges();
   }
@@ -388,8 +390,11 @@ export class EmpleadoPos implements OnInit {
   }
 
   eliminarDelCarrito(item: CartItem): void {
-    this.carrito = this.carrito.filter((i) => i.producto.id !== item.producto.id);
-    this.mostrarToast(`Eliminado: ${item.producto.nombre}`, 'info');
+    const tipoTarget = item.tipo_empaque || 'UNIDAD';
+    this.carrito = this.carrito.filter(
+      (i) => !(i.producto.id === item.producto.id && (i.tipo_empaque || 'UNIDAD') === tipoTarget)
+    );
+    this.mostrarToast(`Eliminado: ${item.nombre_presentacion || item.producto.nombre}`, 'info');
     this.recalcularTotales();
   }
 

@@ -98,42 +98,18 @@ export class AdminBitacora implements OnInit {
   exportarCSV(): void {
     if (!this.eventos.length) return;
 
-    const cabeceras = [
-      'ID',
-      'Fecha_Hora',
-      'Usuario',
-      'Username',
-      'Rol',
-      'Modulo',
-      'Accion',
-      'Nivel',
-      'IP_Origen',
-      'Descripcion',
-    ];
-
-    const filas = this.eventos.map((ev) => [
-      ev.id,
-      new Date(ev.fecha_registro).toLocaleString('es-ES'),
-      `"${(ev.usuario?.nombre_completo || 'Sistema').replace(/"/g, '""')}"`,
-      ev.usuario?.username || '-',
-      ev.usuario?.rol?.nombre || '-',
-      ev.modulo,
-      ev.accion,
-      ev.nivel,
-      ev.ip_origen || '127.0.0.1',
-      `"${(ev.descripcion || '').replace(/"/g, '""')}"`,
-    ]);
-
-    const contenidoCSV =
-      '\uFEFF' + [cabeceras.join(','), ...filas.map((f) => f.join(','))].join('\n');
-
-    const blob = new Blob([contenidoCSV], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `bitacora_actividades_tienda_${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    const nombreArchivo = `bitacora_actividades_casa_coca_${this.apiService.hoyBoliviaISO()}.xlsx`;
+    this.apiService
+      .descargarBitacoraExcel({
+        buscar: this.filtroBuscar.trim(),
+        modulo: this.filtroModulo,
+        nivel: this.filtroNivel,
+        fecha_inicio: this.filtroFechaInicio,
+        fecha_fin: this.filtroFechaFin,
+      })
+      .subscribe({
+        next: (blob) => this.apiService.descargarBlob(blob, nombreArchivo),
+      });
   }
 
   obtenerIniciales(nombre: string): string {

@@ -141,6 +141,7 @@ export class AdminProductos implements OnInit {
         !texto ||
         (p.nombre && p.nombre.toLowerCase().includes(texto)) ||
         (p.codigo_barras && p.codigo_barras.toLowerCase().includes(texto)) ||
+        (p.codigo_barra_paquete && p.codigo_barra_paquete.toLowerCase().includes(texto)) ||
         (p.descripcion && p.descripcion.toLowerCase().includes(texto)) ||
         (p.categoria?.nombre && p.categoria.nombre.toLowerCase().includes(texto));
 

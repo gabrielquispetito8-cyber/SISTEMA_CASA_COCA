@@ -144,14 +144,14 @@
           type="button"
           class="btn-action-topbar btn-export-excel"
           (click)="exportarCSV()"
-          title="Descargar datos en formato CSV para Microsoft Excel"
+          title="Descargar reporte profesional en Microsoft Excel (.xlsx)"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="7 10 12 15 17 10"></polyline>
             <line x1="12" y1="15" x2="12" y2="3"></line>
           </svg>
-          <span>Exportar CSV</span>
+          <span>Exportar Excel</span>
         </button>
 
         <button
@@ -743,7 +743,12 @@
               <div class="kpi-details">
                 <span class="kpi-title">Capital Invertido (Costo)</span>
                 <strong class="kpi-amount">Bs. {{ reporteInventario.resumen.valor_total_costo | number:'1.2-2' }}</strong>
-                <span class="kpi-footnote">{{ reporteInventario.resumen.total_unidades_stock }} unidades en almacén</span>
+                <span class="kpi-footnote">
+                  {{ reporteInventario.resumen.total_unidades_stock }} unidades en almacén
+                  <ng-container *ngIf="reporteInventario.resumen.productos_con_paquete > 0">
+                    ({{ reporteInventario.resumen.total_paquetes_stock }} paq. + {{ reporteInventario.resumen.total_unidades_sueltas_stock }} uds.)
+                  </ng-container>
+                </span>
               </div>
             </div>
 
@@ -754,9 +759,12 @@
                 </svg>
               </div>
               <div class="kpi-details">
-                <span class="kpi-title">Valor Comercial Proyectado</span>
+                <span class="kpi-title">Valor Comercial (Unidad vs Paquete)</span>
                 <strong class="kpi-amount text-blue">Bs. {{ reporteInventario.resumen.valor_total_venta | number:'1.2-2' }}</strong>
-                <span class="kpi-footnote">Total proyectado a precio de venta</span>
+                <span class="kpi-footnote">Por unidad suelta</span>
+                <div *ngIf="reporteInventario.resumen.productos_con_paquete > 0" class="kpi-pkg-sub">
+                  📦 Por paquete (+ sueltas): <strong>Bs. {{ reporteInventario.resumen.valor_total_venta_paquete | number:'1.2-2' }}</strong>
+                </div>
               </div>
             </div>
 
@@ -770,7 +778,11 @@
               <div class="kpi-details">
                 <span class="kpi-title">Ganancia Potencial en Almacén</span>
                 <strong class="kpi-amount text-emerald">+ Bs. {{ reporteInventario.resumen.ganancia_potencial | number:'1.2-2' }}</strong>
-                <span class="kpi-footnote">Margen esperado: <strong>{{ reporteInventario.resumen.margen_potencial_porcentaje }}%</strong></span>
+                <span class="kpi-footnote">Por unidad (Margen: <strong>{{ reporteInventario.resumen.margen_potencial_porcentaje }}%</strong>)</span>
+                <div *ngIf="reporteInventario.resumen.productos_con_paquete > 0" class="kpi-pkg-sub emerald">
+                  📦 Por paquete: <strong>+ Bs. {{ reporteInventario.resumen.ganancia_potencial_paquete | number:'1.2-2' }}</strong>
+                  ({{ reporteInventario.resumen.margen_potencial_paquete_porcentaje }}%)
+                </div>
               </div>
             </div>
 
@@ -809,9 +821,10 @@
                     <th class="text-center">Stock Actual</th>
                     <th class="text-center">Mínimo</th>
                     <th class="text-right">P. Costo</th>
-                    <th class="text-right">P. Venta</th>
+                    <th class="text-right">P. Venta (Ud / Paq)</th>
                     <th class="text-right">Valuación Costo</th>
                     <th class="text-right">Valuación Venta</th>
+                    <th class="text-right">Ganancia Potencial</th>
                     <th class="text-center">Estado</th>
                   </tr>
                 </thead>
@@ -823,14 +836,35 @@
                     <td><span class="supplier-text">{{ item.proveedor_nombre }}</span></td>
                     <td class="text-center">
                       <strong class="stock-number" [class.danger]="item.stock_actual <= item.stock_minimo">
-                        {{ item.stock_actual }}
+                        {{ item.stock_actual }} uds.
                       </strong>
+                      <div *ngIf="item.tiene_paquete" class="pkg-mini-badge">
+                        📦 {{ item.stock_paquetes }} {{ item.nombre_paquete || 'Paq' }} + {{ item.stock_unidades_sueltas }} u
+                      </div>
                     </td>
                     <td class="text-center text-muted-money">{{ item.stock_minimo }}</td>
                     <td class="text-right text-muted-money">Bs. {{ item.precio_compra | number:'1.2-2' }}</td>
-                    <td class="text-right"><strong>Bs. {{ item.precio_venta | number:'1.2-2' }}</strong></td>
+                    <td class="text-right">
+                      <strong>Bs. {{ item.precio_venta | number:'1.2-2' }} /u</strong>
+                      <div *ngIf="item.tiene_paquete && item.precio_paquete_venta" class="pkg-mini-sub">
+                        📦 Bs. {{ item.precio_paquete_venta | number:'1.2-2' }} (x{{ item.unidades_por_paquete }})
+                      </div>
+                    </td>
                     <td class="text-right text-muted-money">Bs. {{ item.valor_costo_linea | number:'1.2-2' }}</td>
-                    <td class="text-right"><strong>Bs. {{ item.valor_venta_linea | number:'1.2-2' }}</strong></td>
+                    <td class="text-right">
+                      <strong>Bs. {{ item.valor_venta_linea | number:'1.2-2' }}</strong>
+                      <div *ngIf="item.tiene_paquete" class="pkg-mini-sub blue">
+                        📦 Bs. {{ item.valor_venta_paquete_linea | number:'1.2-2' }}
+                      </div>
+                    </td>
+                    <td class="text-right">
+                      <strong [ngClass]="item.ganancia_unidad_linea >= 0 ? 'text-emerald' : 'text-rose'">
+                        {{ item.ganancia_unidad_linea >= 0 ? '+' : '' }} Bs. {{ item.ganancia_unidad_linea | number:'1.2-2' }}
+                      </strong>
+                      <div *ngIf="item.tiene_paquete" class="pkg-mini-sub" [ngClass]="item.ganancia_paquete_linea >= 0 ? 'emerald' : 'rose'">
+                        📦 {{ item.ganancia_paquete_linea >= 0 ? '+' : '' }} Bs. {{ item.ganancia_paquete_linea | number:'1.2-2' }}
+                      </div>
+                    </td>
                     <td class="text-center">
                       <span class="badge-stock-status" [ngClass]="item.estado_stock.toLowerCase()">
                         {{ item.estado_stock === 'NORMAL' ? 'NORMAL' : (item.estado_stock === 'BAJO' ? 'CRÍTICO' : 'AGOTADO') }}

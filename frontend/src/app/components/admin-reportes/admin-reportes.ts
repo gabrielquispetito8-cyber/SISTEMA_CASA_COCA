@@ -362,90 +362,51 @@ export class AdminReportes implements OnInit, OnDestroy {
   }
 
   // =========================================================================
-  // EXPORTACIÓN A CSV Y DESCARGA
+  // EXPORTACIÓN A EXCEL (.XLSX) REAL CON ESTILOS
   // =========================================================================
   exportarCSV(): void {
-    let contenidoCSV = '';
-    let nombreArchivo = '';
-    const fechaHoy = new Date().toISOString().slice(0, 10);
+    const fechaHoy = this.apiService.hoyBoliviaISO();
 
     if (this.pestanaActiva === 'ventas') {
       if (!this.reporteVentas || !this.reporteVentas.ventas.length) {
         this.mostrarToast('No hay datos de ventas para exportar con los filtros actuales.', 'warning');
         return;
       }
-      nombreArchivo = `reporte_ventas_casa_coca_${fechaHoy}.csv`;
-      contenidoCSV = 'N° Comprobante,Fecha y Hora,Cajero / Empleado,Cliente,Metodo Pago,Articulos,Productos Resumen,Costo Total (Bs.),Total Recaudado (Bs.),Ganancia Neta (Bs.)\r\n';
-      for (const v of this.reporteVentas.ventas) {
-        const fila = [
-          `"${v.numero_comprobante}"`,
-          `"${v.fecha_venta}"`,
-          `"${v.cajero_nombre}"`,
-          `"${v.cliente_nombre}"`,
-          `"${v.metodo_pago}"`,
-          v.cantidad_articulos,
-          `"${(v.items_resumen || '').replace(/"/g, '""')}"`,
-          Number(v.costo_total).toFixed(2),
-          Number(v.total).toFixed(2),
-          Number(v.ganancia).toFixed(2),
-        ].join(',');
-        contenidoCSV += fila + '\r\n';
-      }
+      const nombreArchivo = `reporte_ventas_casa_coca_${fechaHoy}.xlsx`;
+      this.apiService.descargarReporteVentasExcel(this.filtroVentas).subscribe({
+        next: (blob) => {
+          this.apiService.descargarBlob(blob, nombreArchivo);
+          this.mostrarToast(`¡Archivo Excel ${nombreArchivo} descargado!`, 'success');
+        },
+        error: () => this.mostrarToast('Error al generar el archivo Excel de ventas.', 'error'),
+      });
     } else if (this.pestanaActiva === 'inventario') {
       if (!this.reporteInventario || !this.reporteInventario.items.length) {
         this.mostrarToast('No hay datos de inventario para exportar.', 'warning');
         return;
       }
-      nombreArchivo = `reporte_inventario_valorizado_casa_coca_${fechaHoy}.csv`;
-      contenidoCSV = 'Código,Producto,Categoría,Proveedor,Stock Actual,Stock Mínimo,Precio Costo (Bs.),Precio Venta (Bs.),Valor en Costo (Bs.),Valor en Venta (Bs.),Estado Stock\r\n';
-      for (const item of this.reporteInventario.items) {
-        const fila = [
-          `"${item.codigo_barras}"`,
-          `"${(item.nombre || '').replace(/"/g, '""')}"`,
-          `"${item.categoria_nombre}"`,
-          `"${item.proveedor_nombre}"`,
-          item.stock_actual,
-          item.stock_minimo,
-          Number(item.precio_compra).toFixed(2),
-          Number(item.precio_venta).toFixed(2),
-          Number(item.valor_costo_linea).toFixed(2),
-          Number(item.valor_venta_linea).toFixed(2),
-          `"${item.estado_stock}"`,
-        ].join(',');
-        contenidoCSV += fila + '\r\n';
-      }
+      const nombreArchivo = `reporte_inventario_valorizado_casa_coca_${fechaHoy}.xlsx`;
+      this.apiService.descargarReporteInventarioExcel(this.filtroInventario).subscribe({
+        next: (blob) => {
+          this.apiService.descargarBlob(blob, nombreArchivo);
+          this.mostrarToast(`¡Archivo Excel ${nombreArchivo} descargado!`, 'success');
+        },
+        error: () => this.mostrarToast('Error al generar el archivo Excel de inventario.', 'error'),
+      });
     } else if (this.pestanaActiva === 'top_productos') {
       if (!this.topProductos.length) {
         this.mostrarToast('No hay datos de productos más vendidos para exportar.', 'warning');
         return;
       }
-      nombreArchivo = `reporte_productos_mas_vendidos_casa_coca_${fechaHoy}.csv`;
-      contenidoCSV = 'Ranking,Código,Producto,Categoría,Unidades Vendidas,Ingresos Generados (Bs.),Ganancia Generada (Bs.),Stock Restante\r\n';
-      for (const p of this.topProductos) {
-        const fila = [
-          p.ranking,
-          `"${p.codigo_barras}"`,
-          `"${(p.nombre || '').replace(/"/g, '""')}"`,
-          `"${p.categoria_nombre}"`,
-          p.unidades_vendidas,
-          Number(p.ingresos_generados).toFixed(2),
-          Number(p.ganancia_generada).toFixed(2),
-          p.stock_actual,
-        ].join(',');
-        contenidoCSV += fila + '\r\n';
-      }
+      const nombreArchivo = `reporte_top_productos_casa_coca_${fechaHoy}.xlsx`;
+      this.apiService.descargarReporteTopProductosExcel(this.filtroTop).subscribe({
+        next: (blob) => {
+          this.apiService.descargarBlob(blob, nombreArchivo);
+          this.mostrarToast(`¡Archivo Excel ${nombreArchivo} descargado!`, 'success');
+        },
+        error: () => this.mostrarToast('Error al generar el archivo Excel de productos.', 'error'),
+      });
     }
-
-    // Descarga automática con BOM UTF-8 para soporte con tildes y caracteres especiales en Excel
-    const blob = new Blob(['\uFEFF' + contenidoCSV], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', nombreArchivo);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    this.mostrarToast(`¡Archivo ${nombreArchivo} exportado exitosamente!`, 'success');
   }
 
   imprimirReporte(): void {

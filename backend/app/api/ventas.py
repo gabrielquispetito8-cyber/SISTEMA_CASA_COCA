@@ -1,11 +1,27 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.bitacora_helper import registrar_evento_bitacora
+from app.core.excel_export import (
+    ColumnaExcel,
+    agregar_hoja_corporativa,
+    crear_libro_corporativo,
+    formatear_fecha_bolivia,
+    respuesta_excel,
+)
 from app.core.security import require_admin, require_empleado_or_admin
+from app.core.timezone_helper import (
+    BOLIVIA_TZ,
+    fecha_actual_bolivia,
+    fin_dia_bolivia_utc,
+    inicio_dia_bolivia_utc,
+    parsear_fecha_iso,
+)
 from app.db.database import get_db
 from app.models.catalogo import Producto
 from app.models.inventario import MovimientoInventario
@@ -102,20 +118,18 @@ def registrar_venta(
             detail="No puedes realizar una venta porque tu caja está cerrada. Debes abrir tu turno de caja en el módulo de Caja y Movimientos antes de comenzar a vender.",
         )
 
-    # Generar número de comprobante correlativo
-    ultimo_id = db.query(Venta.id).order_by(Venta.id.desc()).first()
-    siguiente_num = (ultimo_id[0] + 1) if ultimo_id else 1
-    fecha_str = datetime.now(timezone.utc).strftime("%Y%m%d")
-    numero_comprobante = f"V-{fecha_str}-{siguiente_num:05d}"
+    fecha_str = datetime.now(BOLIVIA_TZ).strftime("%Y%m%d")
+    comprobante_temporal = f"TMP-{uuid.uuid4().hex[:20]}"
 
     subtotal_acumulado = Decimal("0.00")
     detalles_a_crear: List[DetalleVenta] = []
-    movimientos_a_crear: List[MovimientoInventario] = []
+    movimientos_pendientes: List[dict] = []
 
     for item in datos.items:
         producto = (
             db.query(Producto)
             .filter(Producto.id == item.producto_id, Producto.activo.is_(True))
+            .with_for_update()
             .first()
         )
         if not producto:
@@ -180,16 +194,16 @@ def registrar_venta(
         )
 
         ref_empaque = f" ({item.cantidad} {producto.nombre_paquete or 'paq.'} x{factor} uds)" if is_paquete else ""
-        movimientos_a_crear.append(
-            MovimientoInventario(
-                producto_id=producto.id,
-                usuario_id=current_user.id,
-                tipo_movimiento="VENTA",
-                cantidad=unidades_reales,
-                stock_anterior=stock_anterior,
-                stock_resultante=producto.stock_actual,
-                referencia=f"Venta {numero_comprobante}{ref_empaque}",
-            )
+        movimientos_pendientes.append(
+            {
+                "producto_id": producto.id,
+                "usuario_id": current_user.id,
+                "tipo_movimiento": "VENTA",
+                "cantidad": unidades_reales,
+                "stock_anterior": stock_anterior,
+                "stock_resultante": producto.stock_actual,
+                "ref_empaque": ref_empaque,
+            }
         )
 
     descuento_global = Decimal(str(datos.descuento_global))
@@ -203,7 +217,7 @@ def registrar_venta(
         )
 
     nueva_venta = Venta(
-        numero_comprobante=numero_comprobante,
+        numero_comprobante=comprobante_temporal,
         sesion_caja_id=sesion_caja.id if sesion_caja else None,
         usuario_id=current_user.id,
         cliente_id=datos.cliente_id,
@@ -217,8 +231,23 @@ def registrar_venta(
     )
 
     db.add(nueva_venta)
-    for mov in movimientos_a_crear:
-        db.add(mov)
+    db.flush()  # Asigna el ID atómico de BD antes de generar el correlativo final
+
+    numero_comprobante = f"V-{fecha_str}-{nueva_venta.id:05d}"
+    nueva_venta.numero_comprobante = numero_comprobante
+
+    for mov in movimientos_pendientes:
+        db.add(
+            MovimientoInventario(
+                producto_id=mov["producto_id"],
+                usuario_id=mov["usuario_id"],
+                tipo_movimiento=mov["tipo_movimiento"],
+                cantidad=mov["cantidad"],
+                stock_anterior=mov["stock_anterior"],
+                stock_resultante=mov["stock_resultante"],
+                referencia=f"Venta {numero_comprobante}{mov['ref_empaque']}",
+            )
+        )
 
     # Actualizar acumulados en la sesión de caja abierta
     if sesion_caja:
@@ -288,6 +317,88 @@ def listar_ventas(
     return query.order_by(Venta.fecha_venta.desc()).limit(limite).all()
 
 
+@router.get("/exportar/excel")
+def exportar_ventas_excel(
+    buscar: Optional[str] = Query(default=None),
+    estado: Optional[str] = Query(default=None),
+    fecha_desde: Optional[str] = Query(default=None),
+    fecha_hasta: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_empleado_or_admin),
+):
+    """Exporta el historial de ventas filtrado a un archivo Excel (.xlsx) real."""
+    query = db.query(Venta).options(
+        joinedload(Venta.detalles).joinedload(DetalleVenta.producto),
+        joinedload(Venta.cliente),
+        joinedload(Venta.usuario),
+    )
+    if current_user.rol.nombre != "ADMIN":
+        query = query.filter(Venta.usuario_id == current_user.id)
+
+    if estado and estado.upper() != "TODAS":
+        query = query.filter(Venta.estado == estado.upper())
+
+    dt_desde = parsear_fecha_iso(fecha_desde)
+    if dt_desde:
+        query = query.filter(Venta.fecha_venta >= inicio_dia_bolivia_utc(dt_desde))
+
+    dt_hasta = parsear_fecha_iso(fecha_hasta)
+    if dt_hasta:
+        query = query.filter(Venta.fecha_venta <= fin_dia_bolivia_utc(dt_hasta))
+
+    if buscar and buscar.strip():
+        patron = f"%{buscar.strip()}%"
+        query = query.outerjoin(Venta.cliente).outerjoin(Venta.usuario).filter(
+            or_(
+                Venta.numero_comprobante.ilike(patron),
+                Cliente.nombre_completo.ilike(patron),
+                Cliente.documento_identidad.ilike(patron),
+                Usuario.nombre_completo.ilike(patron),
+            )
+        )
+
+    ventas_db = query.order_by(Venta.fecha_venta.desc()).limit(500).all()
+
+    hoy_str = fecha_actual_bolivia().isoformat()
+    wb = crear_libro_corporativo()
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Historial de Ventas",
+        titulo_reporte="HISTORIAL Y SUPERVISIÓN DE VENTAS (POS)",
+        subtitulo=f"Fecha de exportación: {fecha_actual_bolivia().strftime('%d/%m/%Y')} | Registros: {len(ventas_db)} | Estado: {estado or 'TODAS'}",
+        columnas=[
+            ColumnaExcel("N° Comprobante", "center", ancho_min=18),
+            ColumnaExcel("Fecha y Hora (Bolivia)", "center", ancho_min=20),
+            ColumnaExcel("Cajero", "text", ancho_min=20),
+            ColumnaExcel("Cliente", "text", ancho_min=22),
+            ColumnaExcel("NIT / CI", "center", ancho_min=14),
+            ColumnaExcel("Método Pago", "center", ancho_min=14),
+            ColumnaExcel("Subtotal (Bs.)", "money", sumar=True, ancho_min=16),
+            ColumnaExcel("Descuento (Bs.)", "money", sumar=True, ancho_min=16),
+            ColumnaExcel("Total (Bs.)", "money", sumar=True, ancho_min=16),
+            ColumnaExcel("Estado", "center", ancho_min=14),
+        ],
+        filas=[
+            (
+                v.numero_comprobante,
+                formatear_fecha_bolivia(v.fecha_venta),
+                v.usuario_nombre or "Cajero",
+                v.cliente_nombre or "Cliente Mostrador",
+                v.cliente_documento or "S/N",
+                v.metodo_pago,
+                v.subtotal if v.estado == "COMPLETADA" else 0,
+                v.descuento if v.estado == "COMPLETADA" else 0,
+                v.total if v.estado == "COMPLETADA" else 0,
+                v.estado,
+            )
+            for v in ventas_db
+        ],
+        color_acento="2563EB",
+    )
+
+    return respuesta_excel(wb, f"historial_ventas_casa_coca_{hoy_str}.xlsx")
+
+
 @router.get("/{venta_id}", response_model=VentaOut)
 def obtener_venta(
     venta_id: int,
@@ -309,6 +420,11 @@ def obtener_venta(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"La venta con ID #{venta_id} no existe.",
+        )
+    if current_user.rol.nombre != "ADMIN" and venta.usuario_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No tienes permiso para ver los detalles de la venta de otro usuario.",
         )
     return venta
 
@@ -343,27 +459,63 @@ def anular_venta(
 
     for detalle in venta.detalles:
         producto = (
-            db.query(Producto).filter(Producto.id == detalle.producto_id).first()
+            db.query(Producto)
+            .filter(Producto.id == detalle.producto_id)
+            .with_for_update()
+            .first()
         )
         if producto:
+            factor = max(1, getattr(detalle, "unidades_empaque", 1) or 1)
+            es_paquete = (getattr(detalle, "tipo_empaque", "UNIDAD") or "UNIDAD").upper() == "PAQUETE"
+            unidades_reales = detalle.cantidad * (factor if es_paquete else 1)
+
             stock_ant = producto.stock_actual
-            producto.stock_actual += detalle.cantidad
+            producto.stock_actual += unidades_reales
+            ref_pkg = (
+                f" ({detalle.cantidad} {producto.nombre_paquete or 'paq.'} x{factor} uds)"
+                if es_paquete
+                else ""
+            )
             db.add(
                 MovimientoInventario(
                     producto_id=producto.id,
                     usuario_id=current_user.id,
                     tipo_movimiento="ANULACION",
-                    cantidad=detalle.cantidad,
+                    cantidad=unidades_reales,
                     stock_anterior=stock_ant,
                     stock_resultante=producto.stock_actual,
-                    referencia=f"Anulación de {venta.numero_comprobante}",
+                    referencia=f"Anulación de {venta.numero_comprobante}{ref_pkg}",
                 )
             )
 
-    venta.estado = "ANULADA"
-    db.commit()
-    db.refresh(venta)
+    # Si la venta pertenece a una caja que sigue ABIERTA, revertir el importe de sus totales
+    if venta.sesion_caja_id:
+        sesion_caja = (
+            db.query(SesionCaja)
+            .options(joinedload(SesionCaja.movimientos))
+            .filter(SesionCaja.id == venta.sesion_caja_id)
+            .first()
+        )
+        if sesion_caja and sesion_caja.estado == "ABIERTA":
+            total_anulado = Decimal(str(venta.total or "0.00"))
+            if (venta.metodo_pago or "").upper() == "EFECTIVO":
+                sesion_caja.total_ventas_efectivo = max(
+                    Decimal("0.00"),
+                    Decimal(str(sesion_caja.total_ventas_efectivo)) - total_anulado,
+                )
+            else:
+                sesion_caja.total_ventas_otros = max(
+                    Decimal("0.00"),
+                    Decimal(str(sesion_caja.total_ventas_otros)) - total_anulado,
+                )
+            sesion_caja.monto_final_esperado = (
+                Decimal(str(sesion_caja.monto_inicial))
+                + Decimal(str(sesion_caja.total_ventas_efectivo))
+                + sesion_caja.total_ingresos
+                - sesion_caja.total_egresos
+            )
 
+    venta.estado = "ANULADA"
     registrar_evento_bitacora(
         db=db,
         modulo="VENTAS",
@@ -371,5 +523,8 @@ def anular_venta(
         descripcion=f"El administrador '{current_user.nombre_completo}' anuló la venta {venta.numero_comprobante} (Bs. {venta.total}) y reintegró el stock.",
         usuario_id=current_user.id,
         nivel="CRITICAL",
+        commit=False,
     )
+    db.commit()
+    db.refresh(venta)
     return venta

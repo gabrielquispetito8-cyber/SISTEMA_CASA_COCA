@@ -14,7 +14,7 @@ import { AuthService, obtenerBaseUrl } from '../../services/auth';
 export class Login implements OnInit, OnDestroy {
   credenciales = {
     username: 'empleado',
-    password: 'empleado123',
+    password: '',
   };
 
   recordarUsuario = true;
@@ -49,7 +49,6 @@ export class Login implements OnInit, OnDestroy {
       this.rolSeleccionadoRapido = 'admin';
       this.recordarUsuario = true;
     } else {
-      // Por defecto: Empleado con usuario y contraseña automáticos para atención rápida
       this.seleccionarRol('empleado');
     }
 
@@ -106,12 +105,10 @@ export class Login implements OnInit, OnDestroy {
 
     if (rol === 'admin') {
       this.credenciales.username = 'admin';
-      // SEGURIDAD: Nunca autocompletar la contraseña del Administrador
       this.credenciales.password = '';
     } else {
-      // Empleado con credenciales automáticas para agilidad en caja
       this.credenciales.username = 'empleado';
-      this.credenciales.password = 'empleado123';
+      this.credenciales.password = '';
     }
     this.cdr.detectChanges();
   }

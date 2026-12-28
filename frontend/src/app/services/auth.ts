@@ -4,6 +4,25 @@ import { Observable } from 'rxjs';
 
 export const PRODUCTION_API_URL = 'https://sistemacasacoca-production.up.railway.app';
 
+/**
+ * Formatea una fecha ISO/Date a YYYY-MM-DD en la zona horaria oficial de Bolivia (UTC-4).
+ */
+export function fechaBoliviaYYYYMMDD(fechaInput?: string | Date | null): string {
+  const fecha = fechaInput ? new Date(fechaInput) : new Date();
+  if (isNaN(fecha.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/La_Paz',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(fecha);
+  } catch {
+    const boliviaMs = fecha.getTime() - 4 * 60 * 60 * 1000;
+    return new Date(boliviaMs).toISOString().slice(0, 10);
+  }
+}
+
 export function obtenerBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.host;
@@ -97,7 +116,25 @@ export class AuthService {
   }
 
   estaAutenticado(): boolean {
-    return !!this.obtenerToken() && !!this.obtenerUsuario();
+    const token = this.obtenerToken();
+    const usuario = this.obtenerUsuario();
+    if (!token || !usuario) return false;
+
+    try {
+      const partes = token.split('.');
+      if (partes.length === 3) {
+        const base64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+        const payload = JSON.parse(atob(base64));
+        if (payload?.exp && Date.now() >= payload.exp * 1000) {
+          this.cerrarSesion();
+          return false;
+        }
+      }
+    } catch {
+      this.cerrarSesion();
+      return false;
+    }
+    return true;
   }
 
   obtenerRol(): string | null {

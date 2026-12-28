@@ -1,7 +1,7 @@
 import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
-import { AuthService } from '../../services/auth';
+import { AuthService, fechaBoliviaYYYYMMDD } from '../../services/auth';
 import { ApiService } from '../../services/api.service';
 
 @Component({
@@ -40,6 +40,11 @@ export class EmpleadoDashboard implements OnInit {
     this.apiService.getCajaActual().subscribe({
       next: (sesion) => {
         this.cajaActual = sesion;
+        if (sesion) {
+          const ef = parseFloat(sesion.total_ventas_efectivo || '0') || 0;
+          const otros = parseFloat(sesion.total_ventas_otros || '0') || 0;
+          this.totalRecaudadoTurno = (ef + otros).toFixed(2);
+        }
         this.cdr.detectChanges();
       },
       error: () => {
@@ -51,10 +56,17 @@ export class EmpleadoDashboard implements OnInit {
     this.apiService.getVentas().subscribe({
       next: (ventas) => {
         this.misVentas = (ventas || []).slice(0, 6);
-        const suma = (ventas || [])
-          .filter((v: any) => v.estado === 'COMPLETADA')
-          .reduce((acc: number, item: any) => acc + parseFloat(item.total || '0'), 0);
-        this.totalRecaudadoTurno = suma.toFixed(2);
+        if (!this.cajaActual) {
+          const hoyBol = fechaBoliviaYYYYMMDD();
+          const suma = (ventas || [])
+            .filter(
+              (v: any) =>
+                v.estado === 'COMPLETADA' &&
+                fechaBoliviaYYYYMMDD(v.fecha_venta) === hoyBol,
+            )
+            .reduce((acc: number, item: any) => acc + parseFloat(item.total || '0'), 0);
+          this.totalRecaudadoTurno = suma.toFixed(2);
+        }
         this.cdr.detectChanges();
       },
     });

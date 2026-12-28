@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.bitacora_helper import registrar_evento_bitacora
 from app.core.security import require_admin, require_empleado_or_admin
 from app.db.database import get_db
-from app.db.seed import seed_initial_data
 from app.models.catalogo import Categoria, Producto, Proveedor
 from app.models.inventario import Compra
 from app.models.usuario import Usuario
@@ -60,9 +59,6 @@ def listar_categorias(
     _: Usuario = Depends(require_empleado_or_admin),
 ):
     """Lista las categorías del catálogo con el conteo de productos asociados."""
-    if not db.query(Categoria).filter(Categoria.nombre == "Cervezas").first():
-        seed_initial_data(db)
-
     query = db.query(Categoria)
     if solo_activos is not None:
         query = query.filter(Categoria.activo.is_(solo_activos))
@@ -327,13 +323,6 @@ def listar_proveedores(
     _: Usuario = Depends(require_admin),
 ):
     """Lista los proveedores registrados con conteo de productos y compras (Solo ADMIN - CU12)."""
-    if (
-        not db.query(Proveedor)
-        .filter(Proveedor.nombre_empresa == "Cervecería Nacional Distribuidora S.A.")
-        .first()
-    ):
-        seed_initial_data(db)
-
     query = db.query(Proveedor)
     if solo_activos is not None:
         query = query.filter(Proveedor.activo.is_(solo_activos))
@@ -603,9 +592,6 @@ def listar_productos(
     _: Usuario = Depends(require_empleado_or_admin),
 ):
     """Lista y filtra productos del catálogo para el POS (Empleado) o Gestión de Productos (Admin)."""
-    if not db.query(Producto).filter(Producto.codigo_barras == "7774001").first():
-        seed_initial_data(db)
-
     query = db.query(Producto).options(
         joinedload(Producto.categoria), joinedload(Producto.proveedor)
     )
@@ -619,6 +605,7 @@ def listar_productos(
             or_(
                 Producto.nombre.ilike(patron),
                 Producto.codigo_barras.ilike(patron),
+                Producto.codigo_barra_paquete.ilike(patron),
                 Producto.descripcion.ilike(patron),
             )
         )
@@ -631,11 +618,18 @@ def buscar_por_codigo_barras(
     db: Session = Depends(get_db),
     _: Usuario = Depends(require_empleado_or_admin),
 ):
-    """Búsqueda instantánea por lector de código de barras en el Punto de Venta (POS)."""
+    """Búsqueda instantánea por lector de código de barras (unitario o de paquete) en el Punto de Venta (POS)."""
+    codigo = codigo_barras.strip()
     producto = (
         db.query(Producto)
         .options(joinedload(Producto.categoria), joinedload(Producto.proveedor))
-        .filter(Producto.codigo_barras == codigo_barras, Producto.activo.is_(True))
+        .filter(
+            Producto.activo.is_(True),
+            or_(
+                Producto.codigo_barras == codigo,
+                Producto.codigo_barra_paquete == codigo,
+            ),
+        )
         .first()
     )
     if not producto:

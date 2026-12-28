@@ -86,6 +86,12 @@ class ResumenInventarioOut(BaseModel):
     valor_total_venta: Decimal
     ganancia_potencial: Decimal
     margen_potencial_porcentaje: Decimal
+    valor_total_venta_paquete: Decimal = Decimal("0.00")
+    ganancia_potencial_paquete: Decimal = Decimal("0.00")
+    margen_potencial_paquete_porcentaje: Decimal = Decimal("0.0")
+    total_paquetes_stock: int = 0
+    total_unidades_sueltas_stock: int = 0
+    productos_con_paquete: int = 0
     productos_stock_critico: int
     productos_agotados: int
 
@@ -103,6 +109,15 @@ class ItemInventarioReporteOut(BaseModel):
     precio_venta: Decimal
     valor_costo_linea: Decimal
     valor_venta_linea: Decimal
+    tiene_paquete: bool = False
+    nombre_paquete: Optional[str] = "Paquete"
+    unidades_por_paquete: int = 1
+    precio_paquete_venta: Optional[Decimal] = None
+    stock_paquetes: int = 0
+    stock_unidades_sueltas: int = 0
+    valor_venta_paquete_linea: Decimal = Decimal("0.00")
+    ganancia_unidad_linea: Decimal = Decimal("0.00")
+    ganancia_paquete_linea: Decimal = Decimal("0.00")
     estado_stock: str  # 'NORMAL', 'BAJO', 'AGOTADO'
 
 

@@ -6,9 +6,21 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.bitacora_helper import registrar_evento_bitacora
+from app.core.excel_export import (
+    ColumnaExcel,
+    agregar_hoja_corporativa,
+    crear_libro_corporativo,
+    formatear_fecha_bolivia,
+    respuesta_excel,
+)
 from app.core.security import require_admin, require_empleado_or_admin
+from app.core.timezone_helper import (
+    fecha_actual_bolivia,
+    fin_dia_bolivia_utc,
+    inicio_dia_bolivia_utc,
+    parsear_fecha_iso,
+)
 from app.db.database import get_db
-from app.db.seed import seed_initial_data
 from app.models.catalogo import Producto, Proveedor
 from app.models.inventario import Compra, DetalleCompra, MovimientoInventario
 from app.models.usuario import Usuario
@@ -49,8 +61,6 @@ def consultar_stock_disponible(
     Consulta el stock disponible en tiempo real de todos los productos de la tienda,
     incluyendo alertas de stock mínimo, semáforo de cobertura y valorización (CU09 - ADM, EMP).
     """
-    seed_initial_data(db)
-
     query = db.query(Producto).options(
         joinedload(Producto.categoria), joinedload(Producto.proveedor)
     )
@@ -64,6 +74,7 @@ def consultar_stock_disponible(
             or_(
                 Producto.nombre.ilike(patron),
                 Producto.codigo_barras.ilike(patron),
+                Producto.codigo_barra_paquete.ilike(patron),
                 Producto.descripcion.ilike(patron),
             )
         )
@@ -168,8 +179,6 @@ def consultar_stock_disponible(
 def _construir_resumen_alertas(
     db: Session, dias_umbral: int = 30, incluir_vigentes: bool = False
 ) -> ResumenAlertasInventarioOut:
-    seed_initial_data(db)
-
     productos = (
         db.query(Producto)
         .options(joinedload(Producto.categoria), joinedload(Producto.proveedor))
@@ -177,7 +186,7 @@ def _construir_resumen_alertas(
         .all()
     )
 
-    hoy = date.today()
+    hoy = fecha_actual_bolivia()
     alertas_stock: List[AlertaStockItemOut] = []
     alertas_vencimiento: List[AlertaVencimientoItemOut] = []
 
@@ -637,8 +646,6 @@ def listar_compras(
     Lista el historial de compras de mercadería a proveedores (Solo ADMIN).
     Soporta búsqueda por texto, proveedor, estado y rango de fechas.
     """
-    seed_initial_data(db)
-
     query = (
         db.query(Compra)
         .options(
@@ -664,14 +671,117 @@ def listar_compras(
     if estado and estado != "TODOS":
         query = query.filter(Compra.estado == estado)
 
-    if fecha_desde:
-        query = query.filter(Compra.fecha_compra >= f"{fecha_desde} 00:00:00")
+    dt_desde = parsear_fecha_iso(fecha_desde)
+    if dt_desde:
+        query = query.filter(Compra.fecha_compra >= inicio_dia_bolivia_utc(dt_desde))
 
-    if fecha_hasta:
-        query = query.filter(Compra.fecha_compra <= f"{fecha_hasta} 23:59:59")
+    dt_hasta = parsear_fecha_iso(fecha_hasta)
+    if dt_hasta:
+        query = query.filter(Compra.fecha_compra <= fin_dia_bolivia_utc(dt_hasta))
 
     compras = query.limit(300).all()
     return [_formatear_compra_out(c) for c in compras]
+
+
+@router.get("/compras/exportar/excel")
+def exportar_compras_excel(
+    buscar: Optional[str] = Query(default=None),
+    proveedor_id: Optional[int] = Query(default=None),
+    estado: Optional[str] = Query(default=None),
+    fecha_desde: Optional[str] = Query(default=None),
+    fecha_hasta: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_admin),
+):
+    """Exporta el historial de compras y su detalle de ítems a Excel (.xlsx)."""
+    compras = listar_compras(
+        buscar=buscar,
+        proveedor_id=proveedor_id,
+        estado=estado,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        db=db,
+        _=current_user,
+    )
+
+    hoy_str = fecha_actual_bolivia().isoformat()
+    wb = crear_libro_corporativo()
+
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Compras a Proveedores",
+        titulo_reporte="HISTORIAL DE COMPRAS E INGRESO DE MERCADERÍA",
+        subtitulo=f"Fecha: {fecha_actual_bolivia().strftime('%d/%m/%Y')} | Compras listadas: {len(compras)}",
+        columnas=[
+            ColumnaExcel("ID Compra", "int", ancho_min=11),
+            ColumnaExcel("Nro. Factura", "center", ancho_min=16),
+            ColumnaExcel("Fecha y Hora (Bolivia)", "center", ancho_min=20),
+            ColumnaExcel("Proveedor", "text", ancho_min=24),
+            ColumnaExcel("Registrado Por", "text", ancho_min=20),
+            ColumnaExcel("Productos", "int", sumar=True, ancho_min=12),
+            ColumnaExcel("Total Unidades", "int", sumar=True, ancho_min=15),
+            ColumnaExcel("Monto Total (Bs.)", "money", sumar=True, ancho_min=18),
+            ColumnaExcel("Estado", "center", ancho_min=13),
+        ],
+        filas=[
+            (
+                c.id,
+                c.numero_factura_proveedor or "S/N",
+                formatear_fecha_bolivia(c.fecha_compra),
+                c.proveedor_nombre or "Sin Proveedor",
+                c.usuario_nombre or "Administrador",
+                c.total_items,
+                c.total_unidades if c.estado != "ANULADA" else 0,
+                c.total_compra if c.estado != "ANULADA" else 0,
+                c.estado,
+            )
+            for c in compras
+        ],
+        color_acento="047857",
+    )
+
+    filas_detalle = []
+    for c in compras:
+        for d in c.detalles:
+            filas_detalle.append(
+                (
+                    c.id,
+                    c.numero_factura_proveedor or "S/N",
+                    c.proveedor_nombre or "Sin Proveedor",
+                    d.producto_codigo or "-",
+                    d.producto_nombre or f"Producto #{d.producto_id}",
+                    d.tipo_empaque or "UNIDAD",
+                    d.cantidad_empaque or d.cantidad,
+                    d.cantidad,
+                    d.costo_unitario_compra,
+                    d.subtotal_linea,
+                    c.estado,
+                )
+            )
+
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Detalle Productos",
+        titulo_reporte="DETALLE DE PRODUCTOS POR COMPRA",
+        subtitulo="Desglose por ítem, empaque y costo unitario base",
+        columnas=[
+            ColumnaExcel("ID Compra", "int", ancho_min=11),
+            ColumnaExcel("Factura", "center", ancho_min=15),
+            ColumnaExcel("Proveedor", "text", ancho_min=22),
+            ColumnaExcel("Código", "center", ancho_min=15),
+            ColumnaExcel("Producto", "text", ancho_min=28),
+            ColumnaExcel("Empaque", "center", ancho_min=12),
+            ColumnaExcel("Cant. Empaque", "int", ancho_min=14),
+            ColumnaExcel("Unidades Base", "int", sumar=True, ancho_min=15),
+            ColumnaExcel("Costo Unit. Base (Bs.)", "money", ancho_min=19),
+            ColumnaExcel("Subtotal Línea (Bs.)", "money", sumar=True, ancho_min=18),
+            ColumnaExcel("Estado Compra", "center", ancho_min=14),
+        ],
+        filas=filas_detalle,
+        color_acento="0F766E",
+    )
+
+    return respuesta_excel(wb, f"historial_compras_casa_coca_{hoy_str}.xlsx")
 
 
 @router.get("/compras/{compra_id}", response_model=CompraOut)

@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule, Router } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../../services/api.service';
-import { AuthService } from '../../services/auth';
+import { AuthService, fechaBoliviaYYYYMMDD } from '../../services/auth';
 
 export interface CartItem {
   producto: any;
@@ -229,9 +229,11 @@ export class AdminVentas implements OnInit {
       const coincideNombre = p.nombre && p.nombre.toLowerCase().includes(term);
       const coincideCodigo =
         p.codigo_barras && p.codigo_barras.toLowerCase().includes(term);
+      const coincideCodigoPkg =
+        p.codigo_barra_paquete && p.codigo_barra_paquete.toLowerCase().includes(term);
       const coincideDesc =
         p.descripcion && p.descripcion.toLowerCase().includes(term);
-      return coincideNombre || coincideCodigo || coincideDesc;
+      return coincideNombre || coincideCodigo || coincideCodigoPkg || coincideDesc;
     });
     this.cdr.detectChanges();
   }
@@ -428,8 +430,11 @@ export class AdminVentas implements OnInit {
   }
 
   eliminarDelCarrito(item: CartItem): void {
-    this.carrito = this.carrito.filter((i) => i.producto.id !== item.producto.id);
-    this.mostrarToast(`Eliminado: ${item.producto.nombre}`, 'info');
+    const tipoTarget = item.tipo_empaque || 'UNIDAD';
+    this.carrito = this.carrito.filter(
+      (i) => !(i.producto.id === item.producto.id && (i.tipo_empaque || 'UNIDAD') === tipoTarget)
+    );
+    this.mostrarToast(`Eliminado: ${item.nombre_presentacion || item.producto.nombre}`, 'info');
     this.recalcularTotales();
   }
 
@@ -445,8 +450,9 @@ export class AdminVentas implements OnInit {
   }
 
   getCantidadEnCarrito(productoId: number): number {
-    const item = this.carrito.find((i) => i.producto.id === productoId);
-    return item ? item.cantidad : 0;
+    return this.carrito
+      .filter((i) => i.producto.id === productoId)
+      .reduce((sum, it) => sum + (it.cantidad || 0), 0);
   }
 
   // =========================================================================
@@ -764,15 +770,15 @@ export class AdminVentas implements OnInit {
         return false;
       }
 
-      // Filtro de fecha desde
+      // Filtro de fecha desde (hora Bolivia UTC-4)
       if (this.filtroHistorialFechaDesde) {
-        const fechaVenta = new Date(v.fecha_venta).toISOString().slice(0, 10);
+        const fechaVenta = fechaBoliviaYYYYMMDD(v.fecha_venta);
         if (fechaVenta < this.filtroHistorialFechaDesde) return false;
       }
 
-      // Filtro de fecha hasta
+      // Filtro de fecha hasta (hora Bolivia UTC-4)
       if (this.filtroHistorialFechaHasta) {
-        const fechaVenta = new Date(v.fecha_venta).toISOString().slice(0, 10);
+        const fechaVenta = fechaBoliviaYYYYMMDD(v.fecha_venta);
         if (fechaVenta > this.filtroHistorialFechaHasta) return false;
       }
 
@@ -905,46 +911,21 @@ export class AdminVentas implements OnInit {
       return;
     }
 
-    const headers = [
-      'N° Comprobante',
-      'Fecha y Hora',
-      'Cajero',
-      'Cliente',
-      'NIT / CI',
-      'Método de Pago',
-      'Subtotal (Bs.)',
-      'Descuento (Bs.)',
-      'Total (Bs.)',
-      'Estado',
-    ];
-
-    const rows = this.ventasFiltradas.map((v) => [
-      `"${v.numero_comprobante}"`,
-      `"${new Date(v.fecha_venta).toLocaleString('es-BO')}"`,
-      `"${v.usuario_nombre || 'N/A'}"`,
-      `"${v.cliente_nombre || 'Cliente Mostrador'}"`,
-      `"${v.cliente_documento || 'S/N'}"`,
-      `"${v.metodo_pago}"`,
-      v.subtotal.toFixed(2),
-      v.descuento.toFixed(2),
-      v.total.toFixed(2),
-      `"${v.estado}"`,
-    ]);
-
-    const csvContent =
-      '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute(
-      'download',
-      `historial_ventas_${new Date().toISOString().slice(0, 10)}.csv`
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    this.mostrarToast('Reporte de ventas exportado en formato CSV.', 'success');
+    const nombreArchivo = `historial_ventas_casa_coca_${this.apiService.hoyBoliviaISO()}.xlsx`;
+    this.apiService
+      .descargarHistorialVentasExcel({
+        buscar: this.filtroHistorialTexto,
+        estado: this.filtroHistorialEstado,
+        fechaDesde: this.filtroHistorialFechaDesde,
+        fechaHasta: this.filtroHistorialFechaHasta,
+      })
+      .subscribe({
+        next: (blob) => {
+          this.apiService.descargarBlob(blob, nombreArchivo);
+          this.mostrarToast('Historial de ventas exportado a Excel (.xlsx).', 'success');
+        },
+        error: () => this.mostrarToast('Error al exportar el archivo Excel.', 'error'),
+      });
   }
 
   // =========================================================================

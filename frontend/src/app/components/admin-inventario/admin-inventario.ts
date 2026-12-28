@@ -2,7 +2,7 @@ import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
-import { AuthService } from '../../services/auth';
+import { AuthService, fechaBoliviaYYYYMMDD } from '../../services/auth';
 import { ApiService } from '../../services/api.service';
 
 interface LineaCompraForm {
@@ -212,11 +212,11 @@ export class AdminInventario implements OnInit {
 
       let coincideFecha = true;
       if (this.filtroComprasFechaDesde && c.fecha_compra) {
-        const fCompra = new Date(c.fecha_compra).toISOString().substring(0, 10);
+        const fCompra = fechaBoliviaYYYYMMDD(c.fecha_compra);
         coincideFecha = coincideFecha && fCompra >= this.filtroComprasFechaDesde;
       }
       if (this.filtroComprasFechaHasta && c.fecha_compra) {
-        const fCompra = new Date(c.fecha_compra).toISOString().substring(0, 10);
+        const fCompra = fechaBoliviaYYYYMMDD(c.fecha_compra);
         coincideFecha = coincideFecha && fCompra <= this.filtroComprasFechaHasta;
       }
 
@@ -259,45 +259,22 @@ export class AdminInventario implements OnInit {
       return;
     }
 
-    const cabeceras = [
-      'ID_Compra',
-      'Nro_Factura',
-      'Fecha_Registro',
-      'Proveedor',
-      'Registrado_Por',
-      'Total_Productos',
-      'Total_Unidades',
-      'Monto_Total_Bs',
-      'Estado',
-    ];
-
-    const filas = listado.map((c) => [
-      c.id,
-      `"${(c.numero_factura_proveedor || 'S/N').replace(/"/g, '""')}"`,
-      new Date(c.fecha_compra).toLocaleString('es-ES'),
-      `"${(c.proveedor_nombre || 'Proveedor Mayorista').replace(/"/g, '""')}"`,
-      `"${(c.usuario_nombre || 'Administrador').replace(/"/g, '""')}"`,
-      c.total_items || (c.detalles?.length || 0),
-      c.total_unidades || 0,
-      Number(c.total_compra || 0).toFixed(2),
-      c.estado || 'RECIBIDA',
-    ]);
-
-    const csvContent =
-      '\uFEFF' + [cabeceras.join(';'), ...filas.map((f) => f.join(';'))].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute(
-      'download',
-      `historial_compras_${new Date().toISOString().substring(0, 10)}.csv`,
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    this.mostrarToast('Historial de compras exportado a CSV exitosamente.', 'success');
+    const nombreArchivo = `historial_compras_casa_coca_${this.apiService.hoyBoliviaISO()}.xlsx`;
+    this.apiService
+      .descargarComprasExcel({
+        buscar: this.filtroComprasTexto,
+        proveedor_id: this.filtroComprasProveedor,
+        estado: this.filtroComprasEstado,
+        fecha_desde: this.filtroComprasFechaDesde,
+        fecha_hasta: this.filtroComprasFechaHasta,
+      })
+      .subscribe({
+        next: (blob) => {
+          this.apiService.descargarBlob(blob, nombreArchivo);
+          this.mostrarToast('Historial de compras exportado a Excel (.xlsx).', 'success');
+        },
+        error: () => this.mostrarToast('Error al generar el archivo Excel de compras.', 'error'),
+      });
   }
 
   imprimirComprobante(): void {
@@ -605,8 +582,10 @@ export class AdminInventario implements OnInit {
     for (const item of this.formularioCompra.items) {
       const u = Math.max(1, Number(item.unidades_por_paquete) || 1);
       const cp = Math.max(1, Number(item.cantidad_paquetes) || 1);
+      const costoPaq = Math.max(0, Number(item.costo_paquete) || 0);
       item.cantidad = cp * u;
-      item.subtotal = Number((cp * (Number(item.costo_paquete) || 0)).toFixed(2));
+      item.costo_unitario_compra = Number((costoPaq / u).toFixed(2));
+      item.subtotal = Number((cp * costoPaq).toFixed(2));
     }
   }
 

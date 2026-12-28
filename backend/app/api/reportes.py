@@ -1,11 +1,24 @@
-from datetime import date, datetime, time, timezone
+from datetime import date
 from decimal import Decimal
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.core.excel_export import (
+    ColumnaExcel,
+    agregar_hoja_corporativa,
+    crear_libro_corporativo,
+    formatear_fecha_bolivia,
+    respuesta_excel,
+)
 from app.core.security import require_admin
+from app.core.timezone_helper import (
+    BOLIVIA_TZ,
+    fecha_actual_bolivia,
+    fin_dia_bolivia_utc,
+    inicio_dia_bolivia_utc,
+)
 from app.db.database import get_db
 from app.models.catalogo import Categoria, Producto, Proveedor
 from app.models.usuario import Usuario
@@ -51,11 +64,9 @@ def obtener_reporte_general(
     """
     filtro_ventas = [Venta.estado == "COMPLETADA"]
     if fecha_inicio:
-        dt_inicio = datetime.combine(fecha_inicio, time.min, tzinfo=timezone.utc)
-        filtro_ventas.append(Venta.fecha_venta >= dt_inicio)
+        filtro_ventas.append(Venta.fecha_venta >= inicio_dia_bolivia_utc(fecha_inicio))
     if fecha_fin:
-        dt_fin = datetime.combine(fecha_fin, time.max, tzinfo=timezone.utc)
-        filtro_ventas.append(Venta.fecha_venta <= dt_fin)
+        filtro_ventas.append(Venta.fecha_venta <= fin_dia_bolivia_utc(fecha_fin))
 
     # 1. Totales generales de ventas
     ventas_totales = (
@@ -128,7 +139,10 @@ def obtener_reporte_general(
         for row in metodos_rows
     ]
 
-    # 5. Top 10 productos más vendidos
+    # 5. Top 10 productos más vendidos (en unidades reales considerando paquetes)
+    unidades_reales_expr = DetalleVenta.cantidad * func.coalesce(
+        DetalleVenta.unidades_empaque, 1
+    )
     top_rows = (
         db.query(
             Producto.id,
@@ -136,7 +150,7 @@ def obtener_reporte_general(
             Producto.nombre,
             Categoria.nombre.label("categoria_nombre"),
             Producto.stock_actual,
-            func.sum(DetalleVenta.cantidad).label("unidades"),
+            func.sum(unidades_reales_expr).label("unidades"),
             func.sum(DetalleVenta.subtotal_linea).label("ingresos"),
             func.sum(
                 DetalleVenta.subtotal_linea
@@ -154,7 +168,7 @@ def obtener_reporte_general(
             Categoria.nombre,
             Producto.stock_actual,
         )
-        .order_by(func.sum(DetalleVenta.cantidad).desc())
+        .order_by(func.sum(unidades_reales_expr).desc())
         .limit(10)
         .all()
     )
@@ -232,11 +246,9 @@ def obtener_reporte_ventas_filtradas(
     """
     filtro_ventas = [Venta.estado == "COMPLETADA"]
     if fecha_inicio and isinstance(fecha_inicio, date):
-        dt_inicio = datetime.combine(fecha_inicio, time.min, tzinfo=timezone.utc)
-        filtro_ventas.append(Venta.fecha_venta >= dt_inicio)
+        filtro_ventas.append(Venta.fecha_venta >= inicio_dia_bolivia_utc(fecha_inicio))
     if fecha_fin and isinstance(fecha_fin, date):
-        dt_fin = datetime.combine(fecha_fin, time.max, tzinfo=timezone.utc)
-        filtro_ventas.append(Venta.fecha_venta <= dt_fin)
+        filtro_ventas.append(Venta.fecha_venta <= fin_dia_bolivia_utc(fecha_fin))
     if usuario_id and isinstance(usuario_id, int) and usuario_id > 0:
         filtro_ventas.append(Venta.usuario_id == usuario_id)
     if metodo_pago and isinstance(metodo_pago, str) and metodo_pago.strip() and metodo_pago.strip().upper() != "TODOS":
@@ -283,10 +295,20 @@ def obtener_reporte_ventas_filtradas(
         total_ingresos += v_total
         costo_total += v_costo
 
-        items_strs = [
-            f"{d.producto.nombre if d.producto else 'Item'} (x{d.cantidad})"
-            for d in v.detalles
-        ]
+        items_strs = []
+        unidades_venta_total = 0
+        for d in v.detalles:
+            uds_emp = max(1, getattr(d, "unidades_empaque", 1) or 1)
+            es_pkg = (getattr(d, "tipo_empaque", "UNIDAD") or "UNIDAD").upper() == "PAQUETE"
+            uds_reales = d.cantidad * (uds_emp if es_pkg else 1)
+            unidades_venta_total += uds_reales
+            nom_item = d.producto.nombre if d.producto else "Item"
+            if es_pkg:
+                pkg_label = (d.producto.nombre_paquete if d.producto else None) or "Paquete"
+                items_strs.append(f"{nom_item} ({d.cantidad} {pkg_label} x{uds_emp})")
+            else:
+                items_strs.append(f"{nom_item} (x{d.cantidad})")
+
         resumen_items = ", ".join(items_strs[:3])
         if len(items_strs) > 3:
             resumen_items += f" y {len(items_strs) - 3} más"
@@ -305,7 +327,7 @@ def obtener_reporte_ventas_filtradas(
                 total=v_total,
                 costo_total=v_costo,
                 ganancia=v_ganancia,
-                cantidad_articulos=sum(d.cantidad for d in v.detalles),
+                cantidad_articulos=unidades_venta_total,
                 items_resumen=resumen_items or "Sin detalle",
             )
         )
@@ -330,7 +352,7 @@ def obtener_reporte_ventas_filtradas(
         pago_map[m_pago]["operaciones"] += 1
         pago_map[m_pago]["total"] += v_total
 
-        # Agrupación por categoría
+        # Agrupación por categoría (en unidades reales considerando paquetes)
         for d in v.detalles:
             if d.producto and d.producto.categoria:
                 cid = d.producto.categoria.id
@@ -338,6 +360,10 @@ def obtener_reporte_ventas_filtradas(
             else:
                 cid = 0
                 cnom = "General / Sin Categoría"
+
+            uds_emp = max(1, getattr(d, "unidades_empaque", 1) or 1)
+            es_pkg = (getattr(d, "tipo_empaque", "UNIDAD") or "UNIDAD").upper() == "PAQUETE"
+            uds_reales = d.cantidad * (uds_emp if es_pkg else 1)
 
             subt = Decimal(str(d.subtotal_linea or "0.00"))
             if cid not in cat_map:
@@ -347,7 +373,7 @@ def obtener_reporte_ventas_filtradas(
                     "unidades": 0,
                     "total": Decimal("0.00"),
                 }
-            cat_map[cid]["unidades"] += d.cantidad
+            cat_map[cid]["unidades"] += uds_reales
             cat_map[cid]["total"] += subt
 
     cantidad_ventas = len(ventas_filas)
@@ -460,6 +486,10 @@ def obtener_reporte_inventario_valorizado(
     total_unidades = 0
     valor_costo_total = Decimal("0.00")
     valor_venta_total = Decimal("0.00")
+    valor_venta_paquete_total = Decimal("0.00")
+    total_paquetes_stock = 0
+    total_unidades_sueltas_stock = 0
+    productos_con_paquete = 0
     criticos_count = 0
     agotados_count = 0
 
@@ -486,9 +516,37 @@ def obtener_reporte_inventario_valorizado(
         linea_costo = p_costo * Decimal(str(st_actual))
         linea_venta = p_venta * Decimal(str(st_actual))
 
+        u_pack = max(1, int(p.unidades_por_paquete or 1))
+        tiene_pack = bool(p.tiene_paquete and u_pack > 1)
+        p_pkg_venta = (
+            Decimal(str(p.precio_paquete_venta))
+            if (tiene_pack and p.precio_paquete_venta is not None and Decimal(str(p.precio_paquete_venta)) > Decimal("0.00"))
+            else None
+        )
+
+        if tiene_pack:
+            productos_con_paquete += 1
+            st_paquetes = max(0, st_actual) // u_pack
+            st_sueltas = max(0, st_actual) % u_pack
+            precio_paq_efectivo = p_pkg_venta if p_pkg_venta is not None else (p_venta * Decimal(str(u_pack)))
+            linea_venta_paquete = (Decimal(str(st_paquetes)) * precio_paq_efectivo) + (
+                Decimal(str(st_sueltas)) * p_venta
+            )
+            total_paquetes_stock += st_paquetes
+            total_unidades_sueltas_stock += st_sueltas
+        else:
+            st_paquetes = 0
+            st_sueltas = max(0, st_actual)
+            linea_venta_paquete = linea_venta
+            total_unidades_sueltas_stock += st_sueltas
+
+        ganancia_unidad = linea_venta - linea_costo
+        ganancia_paquete = linea_venta_paquete - linea_costo
+
         total_unidades += st_actual
         valor_costo_total += linea_costo
         valor_venta_total += linea_venta
+        valor_venta_paquete_total += linea_venta_paquete
 
         items.append(
             ItemInventarioReporteOut(
@@ -504,6 +562,15 @@ def obtener_reporte_inventario_valorizado(
                 precio_venta=p_venta,
                 valor_costo_linea=linea_costo,
                 valor_venta_linea=linea_venta,
+                tiene_paquete=tiene_pack,
+                nombre_paquete=p.nombre_paquete or "Paquete",
+                unidades_por_paquete=u_pack,
+                precio_paquete_venta=p_pkg_venta,
+                stock_paquetes=st_paquetes,
+                stock_unidades_sueltas=st_sueltas,
+                valor_venta_paquete_linea=linea_venta_paquete,
+                ganancia_unidad_linea=ganancia_unidad,
+                ganancia_paquete_linea=ganancia_paquete,
                 estado_stock=est,
             )
         )
@@ -515,6 +582,13 @@ def obtener_reporte_inventario_valorizado(
         else Decimal("0.0")
     )
 
+    ganancia_potencial_paquete = valor_venta_paquete_total - valor_costo_total
+    margen_potencial_paquete = (
+        ((ganancia_potencial_paquete / valor_venta_paquete_total) * Decimal("100")).quantize(Decimal("0.1"))
+        if valor_venta_paquete_total > 0
+        else Decimal("0.0")
+    )
+
     resumen = ResumenInventarioOut(
         total_productos_distintos=len(items),
         total_unidades_stock=total_unidades,
@@ -522,6 +596,12 @@ def obtener_reporte_inventario_valorizado(
         valor_total_venta=valor_venta_total,
         ganancia_potencial=ganancia_potencial,
         margen_potencial_porcentaje=margen_potencial,
+        valor_total_venta_paquete=valor_venta_paquete_total,
+        ganancia_potencial_paquete=ganancia_potencial_paquete,
+        margen_potencial_paquete_porcentaje=margen_potencial_paquete,
+        total_paquetes_stock=total_paquetes_stock,
+        total_unidades_sueltas_stock=total_unidades_sueltas_stock,
+        productos_con_paquete=productos_con_paquete,
         productos_stock_critico=criticos_count,
         productos_agotados=agotados_count,
     )
@@ -544,15 +624,16 @@ def obtener_productos_mas_vendidos(
     """
     filtro = [Venta.estado == "COMPLETADA", Producto.activo.is_(True)]
     if fecha_inicio and isinstance(fecha_inicio, date):
-        dt_inicio = datetime.combine(fecha_inicio, time.min, tzinfo=timezone.utc)
-        filtro.append(Venta.fecha_venta >= dt_inicio)
+        filtro.append(Venta.fecha_venta >= inicio_dia_bolivia_utc(fecha_inicio))
     if fecha_fin and isinstance(fecha_fin, date):
-        dt_fin = datetime.combine(fecha_fin, time.max, tzinfo=timezone.utc)
-        filtro.append(Venta.fecha_venta <= dt_fin)
+        filtro.append(Venta.fecha_venta <= fin_dia_bolivia_utc(fecha_fin))
     if categoria_id and isinstance(categoria_id, int) and categoria_id > 0:
         filtro.append(Producto.categoria_id == categoria_id)
 
     limit_val = limit if isinstance(limit, int) else 20
+    unidades_reales_expr = DetalleVenta.cantidad * func.coalesce(
+        DetalleVenta.unidades_empaque, 1
+    )
     top_rows = (
         db.query(
             Producto.id,
@@ -560,7 +641,7 @@ def obtener_productos_mas_vendidos(
             Producto.nombre,
             Categoria.nombre.label("categoria_nombre"),
             Producto.stock_actual,
-            func.sum(DetalleVenta.cantidad).label("unidades"),
+            func.sum(unidades_reales_expr).label("unidades"),
             func.sum(DetalleVenta.subtotal_linea).label("ingresos"),
             func.sum(
                 DetalleVenta.subtotal_linea
@@ -578,7 +659,7 @@ def obtener_productos_mas_vendidos(
             Categoria.nombre,
             Producto.stock_actual,
         )
-        .order_by(func.sum(DetalleVenta.cantidad).desc())
+        .order_by(func.sum(unidades_reales_expr).desc())
         .limit(limit_val)
         .all()
     )
@@ -617,3 +698,265 @@ def obtener_productos_stock_critico(
         .order_by(Producto.stock_actual.asc())
         .all()
     )
+
+
+# =============================================================================
+# EXPORTACIÓN PROFESIONAL A EXCEL (.XLSX)
+# =============================================================================
+@router.get("/ventas-filtradas/excel")
+def exportar_ventas_filtradas_excel(
+    fecha_inicio: Optional[date] = Query(default=None),
+    fecha_fin: Optional[date] = Query(default=None),
+    usuario_id: Optional[int] = Query(default=None),
+    categoria_id: Optional[int] = Query(default=None),
+    producto_id: Optional[int] = Query(default=None),
+    metodo_pago: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_admin),
+):
+    """Exporta el reporte de ventas multicriterio a un libro Excel (.xlsx) con 3 hojas."""
+    reporte = obtener_reporte_ventas_filtradas(
+        fecha_inicio=fecha_inicio,
+        fecha_fin=fecha_fin,
+        usuario_id=usuario_id,
+        categoria_id=categoria_id,
+        producto_id=producto_id,
+        metodo_pago=metodo_pago,
+        db=db,
+        _=current_user,
+    )
+
+    hoy_str = fecha_actual_bolivia().isoformat()
+    rango_txt = f"{fecha_inicio or 'Inicio'} al {fecha_fin or 'Hoy'}"
+    subtitulo = (
+        f"Generado el {formatear_fecha_bolivia(None) if False else fecha_actual_bolivia().strftime('%d/%m/%Y')} "
+        f"| Periodo: {rango_txt} | Método: {metodo_pago or 'TODOS'} "
+        f"| Ventas: {reporte.resumen.cantidad_ventas} | Margen Neto: {reporte.resumen.margen_porcentaje}%"
+    )
+
+    wb = crear_libro_corporativo()
+
+    # Hoja 1: Detalle de Ventas
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Detalle de Ventas",
+        titulo_reporte="REPORTE ANALÍTICO DE VENTAS Y GANANCIAS",
+        subtitulo=subtitulo,
+        columnas=[
+            ColumnaExcel("N° Comprobante", "center", ancho_min=18),
+            ColumnaExcel("Fecha y Hora (Bolivia)", "center", ancho_min=20),
+            ColumnaExcel("Cajero / Empleado", "text", ancho_min=22),
+            ColumnaExcel("Cliente", "text", ancho_min=22),
+            ColumnaExcel("Método Pago", "center", ancho_min=14),
+            ColumnaExcel("Unidades Reales", "int", sumar=True, ancho_min=15),
+            ColumnaExcel("Productos Vendidos", "text", ancho_min=34, ancho_max=50),
+            ColumnaExcel("Costo Total (Bs.)", "money", sumar=True, ancho_min=17),
+            ColumnaExcel("Total Venta (Bs.)", "money", sumar=True, ancho_min=17),
+            ColumnaExcel("Ganancia Neta (Bs.)", "money", sumar=True, ancho_min=18),
+        ],
+        filas=[
+            (
+                v.numero_comprobante,
+                formatear_fecha_bolivia(v.fecha_venta),
+                v.cajero_nombre,
+                v.cliente_nombre,
+                v.metodo_pago,
+                v.cantidad_articulos,
+                v.items_resumen,
+                v.costo_total,
+                v.total,
+                v.ganancia,
+            )
+            for v in reporte.ventas
+        ],
+        color_acento="047857",
+    )
+
+    # Hoja 2: Rendimiento por Empleado
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Por Empleado",
+        titulo_reporte="RENDIMIENTO DE VENTAS POR EMPLEADO / CAJERO",
+        subtitulo=f"Periodo: {rango_txt}",
+        columnas=[
+            ColumnaExcel("Empleado / Cajero", "text", ancho_min=26),
+            ColumnaExcel("Usuario", "center", ancho_min=16),
+            ColumnaExcel("Ventas Realizadas", "int", sumar=True, ancho_min=18),
+            ColumnaExcel("Total Vendido (Bs.)", "money", sumar=True, ancho_min=20),
+            ColumnaExcel("Participación (%)", "pct", ancho_min=18),
+        ],
+        filas=[
+            (
+                e.nombre_completo,
+                f"@{e.username}",
+                e.cantidad_ventas,
+                e.total_vendido,
+                e.porcentaje_total or 0,
+            )
+            for e in reporte.por_empleado
+        ],
+        color_acento="1D4ED8",
+    )
+
+    # Hoja 3: Ventas por Categoría y Método de Pago
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Categorías y Pagos",
+        titulo_reporte="VENTAS POR CATEGORÍA DE PRODUCTO",
+        subtitulo=f"Periodo: {rango_txt}",
+        columnas=[
+            ColumnaExcel("Categoría", "text", ancho_min=24),
+            ColumnaExcel("Unidades Vendidas", "int", sumar=True, ancho_min=18),
+            ColumnaExcel("Ingresos Generados (Bs.)", "money", sumar=True, ancho_min=22),
+            ColumnaExcel("Participación (%)", "pct", ancho_min=18),
+        ],
+        filas=[
+            (
+                c.categoria_nombre,
+                c.unidades_vendidas,
+                c.total_vendido,
+                c.porcentaje_total,
+            )
+            for c in reporte.por_categoria
+        ],
+        color_acento="0F766E",
+    )
+
+    return respuesta_excel(wb, f"reporte_ventas_casa_coca_{hoy_str}.xlsx")
+
+
+@router.get("/inventario-valorizado/excel")
+def exportar_inventario_valorizado_excel(
+    categoria_id: Optional[int] = Query(default=None),
+    proveedor_id: Optional[int] = Query(default=None),
+    estado_stock: Optional[str] = Query(default="TODOS"),
+    busqueda: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_admin),
+):
+    """Exporta el reporte de inventario valorizado (Unidad vs Paquete) a Excel (.xlsx)."""
+    reporte = obtener_reporte_inventario_valorizado(
+        categoria_id=categoria_id,
+        proveedor_id=proveedor_id,
+        estado_stock=estado_stock,
+        busqueda=busqueda,
+        db=db,
+        _=current_user,
+    )
+
+    hoy_str = fecha_actual_bolivia().isoformat()
+    subtitulo = (
+        f"Fecha: {fecha_actual_bolivia().strftime('%d/%m/%Y')} | Productos: {reporte.resumen.total_productos_distintos} "
+        f"| Margen Unidad: {reporte.resumen.margen_potencial_porcentaje}% "
+        f"| Margen Paquete: {reporte.resumen.margen_potencial_paquete_porcentaje}%"
+    )
+
+    wb = crear_libro_corporativo()
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Inventario Valorizado",
+        titulo_reporte="REPORTE DE INVENTARIO VALORIZADO (UNIDAD VS PAQUETE)",
+        subtitulo=subtitulo,
+        columnas=[
+            ColumnaExcel("Código / SKU", "center", ancho_min=15),
+            ColumnaExcel("Producto", "text", ancho_min=26),
+            ColumnaExcel("Categoría", "text", ancho_min=16),
+            ColumnaExcel("Proveedor", "text", ancho_min=20),
+            ColumnaExcel("Stock Total (Uds.)", "int", sumar=True, ancho_min=16),
+            ColumnaExcel("Desglose (Paq + Uds)", "center", ancho_min=22),
+            ColumnaExcel("Stock Mín.", "int", ancho_min=12),
+            ColumnaExcel("P. Costo Ud.", "money", ancho_min=14),
+            ColumnaExcel("P. Venta Ud.", "money", ancho_min=14),
+            ColumnaExcel("P. Venta Paq.", "money", ancho_min=15),
+            ColumnaExcel("Valuación Costo (Bs.)", "money", sumar=True, ancho_min=19),
+            ColumnaExcel("Valuación Venta Ud. (Bs.)", "money", sumar=True, ancho_min=21),
+            ColumnaExcel("Valuación Venta Paq. (Bs.)", "money", sumar=True, ancho_min=22),
+            ColumnaExcel("Ganancia Ud. (Bs.)", "money", sumar=True, ancho_min=18),
+            ColumnaExcel("Ganancia Paq. (Bs.)", "money", sumar=True, ancho_min=18),
+            ColumnaExcel("Estado", "center", ancho_min=12),
+        ],
+        filas=[
+            (
+                it.codigo_barras,
+                it.nombre,
+                it.categoria_nombre,
+                it.proveedor_nombre or "Sin Proveedor",
+                it.stock_actual,
+                (
+                    f"{it.stock_paquetes} {it.nombre_paquete or 'Paq'} + {it.stock_unidades_sueltas} uds"
+                    if it.tiene_paquete
+                    else f"{it.stock_actual} uds"
+                ),
+                it.stock_minimo,
+                it.precio_compra,
+                it.precio_venta,
+                it.precio_paquete_venta if (it.tiene_paquete and it.precio_paquete_venta) else 0,
+                it.valor_costo_linea,
+                it.valor_venta_linea,
+                it.valor_venta_paquete_linea,
+                it.ganancia_unidad_linea,
+                it.ganancia_paquete_linea,
+                it.estado_stock,
+            )
+            for it in reporte.items
+        ],
+        color_acento="0284C7",
+    )
+
+    return respuesta_excel(wb, f"reporte_inventario_valorizado_casa_coca_{hoy_str}.xlsx")
+
+
+@router.get("/productos-mas-vendidos/excel")
+def exportar_productos_mas_vendidos_excel(
+    fecha_inicio: Optional[date] = Query(default=None),
+    fecha_fin: Optional[date] = Query(default=None),
+    categoria_id: Optional[int] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_admin),
+):
+    """Exporta el ranking de productos más vendidos a Excel (.xlsx)."""
+    top = obtener_productos_mas_vendidos(
+        fecha_inicio=fecha_inicio,
+        fecha_fin=fecha_fin,
+        categoria_id=categoria_id,
+        limit=limit,
+        db=db,
+        _=current_user,
+    )
+
+    hoy_str = fecha_actual_bolivia().isoformat()
+    rango_txt = f"{fecha_inicio or 'Inicio'} al {fecha_fin or 'Hoy'}"
+    wb = crear_libro_corporativo()
+    agregar_hoja_corporativa(
+        wb=wb,
+        nombre_hoja="Productos Mas Vendidos",
+        titulo_reporte="RANKING DE PRODUCTOS MÁS VENDIDOS",
+        subtitulo=f"Periodo: {rango_txt} | Top {len(top)} productos",
+        columnas=[
+            ColumnaExcel("Ranking", "int", ancho_min=10),
+            ColumnaExcel("Código / SKU", "center", ancho_min=16),
+            ColumnaExcel("Producto", "text", ancho_min=28),
+            ColumnaExcel("Categoría", "text", ancho_min=18),
+            ColumnaExcel("Unidades Vendidas", "int", sumar=True, ancho_min=18),
+            ColumnaExcel("Ingresos Generados (Bs.)", "money", sumar=True, ancho_min=22),
+            ColumnaExcel("Ganancia Generada (Bs.)", "money", sumar=True, ancho_min=22),
+            ColumnaExcel("Stock Restante", "int", ancho_min=16),
+        ],
+        filas=[
+            (
+                p.ranking or 0,
+                p.codigo_barras,
+                p.nombre,
+                p.categoria_nombre or "General",
+                p.unidades_vendidas,
+                p.ingresos_generados,
+                p.ganancia_generada,
+                p.stock_actual or 0,
+            )
+            for p in top
+        ],
+        color_acento="7C3AED",
+    )
+
+    return respuesta_excel(wb, f"reporte_top_productos_casa_coca_{hoy_str}.xlsx")
