@@ -22,10 +22,13 @@ class Settings:
 
     @property
     def sqlalchemy_database_url(self) -> str:
-        # Compatibilidad automática si Supabase entrega 'postgres://' en lugar de 'postgresql://'
-        if self.DATABASE_URL.startswith("postgres://"):
-            return self.DATABASE_URL.replace("postgres://", "postgresql://", 1)
-        return self.DATABASE_URL
+        # Compatibilidad automática con Railway/Supabase y SQLAlchemy 2.1+ usando psycopg2
+        url = self.DATABASE_URL
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+psycopg2://", 1)
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        return url
 
 
 settings = Settings()
