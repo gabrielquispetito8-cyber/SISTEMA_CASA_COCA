@@ -2,11 +2,12 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.bitacora_helper import registrar_evento_bitacora
+from app.core.push_helper import enviar_push_admins_segundo_plano
 from app.core.excel_export import (
     ColumnaExcel,
     agregar_hoja_corporativa,
@@ -84,6 +85,7 @@ def registrar_cliente(
 @router.post("/", response_model=VentaOut, status_code=status.HTTP_201_CREATED)
 def registrar_venta(
     datos: VentaCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_empleado_or_admin),
 ):
@@ -124,6 +126,7 @@ def registrar_venta(
     subtotal_acumulado = Decimal("0.00")
     detalles_a_crear: List[DetalleVenta] = []
     movimientos_pendientes: List[dict] = []
+    alertas_stock_bajo: List[str] = []
 
     for item in datos.items:
         producto = (
@@ -176,6 +179,8 @@ def registrar_venta(
 
         stock_anterior = producto.stock_actual
         producto.stock_actual -= unidades_reales
+        if producto.stock_actual <= (producto.stock_minimo or 0):
+            alertas_stock_bajo.append(f"{producto.nombre} ({producto.stock_actual} uds.)")
 
         subtotal_acumulado += subtotal_linea
 
@@ -291,6 +296,20 @@ def registrar_venta(
         .filter(Venta.id == nueva_venta.id)
         .first()
     )
+
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Nueva venta • Bs. {total_venta:.2f}",
+        f"{numero_comprobante} ({nueva_venta.metodo_pago}) por {current_user.nombre_completo}.",
+        {"tipo": "NUEVA_VENTA", "venta_id": nueva_venta.id},
+    )
+    if alertas_stock_bajo:
+        background_tasks.add_task(
+            enviar_push_admins_segundo_plano,
+            "Alerta de Stock Bajo",
+            "Reponer: " + ", ".join(alertas_stock_bajo[:3]),
+            {"tipo": "STOCK_BAJO"},
+        )
     return venta_db
 
 
@@ -432,6 +451,7 @@ def obtener_venta(
 @router.post("/{venta_id}/anular", response_model=VentaOut)
 def anular_venta(
     venta_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin),
 ):
@@ -527,4 +547,10 @@ def anular_venta(
     )
     db.commit()
     db.refresh(venta)
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Venta anulada • {venta.numero_comprobante}",
+        f"Anulada por {current_user.nombre_completo} (Bs. {venta.total}). Stock reintegrado.",
+        {"tipo": "VENTA_ANULADA", "venta_id": venta.id},
+    )
     return venta

@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.bitacora_helper import registrar_evento_bitacora
+from app.core.push_helper import enviar_push_admins_segundo_plano
 from app.core.security import require_admin, require_empleado_or_admin
 from app.db.database import get_db
 from app.models.usuario import Usuario
@@ -40,6 +41,7 @@ def obtener_caja_abierta(
 @router.post("/abrir", response_model=SesionCajaOut, status_code=status.HTTP_201_CREATED)
 def abrir_caja(
     datos: SesionCajaAbrir,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_empleado_or_admin),
 ):
@@ -79,12 +81,19 @@ def abrir_caja(
         usuario_id=current_user.id,
         nivel="SUCCESS",
     )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Caja abierta • {current_user.nombre_completo}",
+        f"Turno #{nueva_sesion.id} iniciado con fondo de Bs. {datos.monto_inicial:.2f}.",
+        {"tipo": "CAJA_ABIERTA", "sesion_id": nueva_sesion.id},
+    )
     return nueva_sesion
 
 
 @router.post("/cerrar", response_model=SesionCajaOut)
 def cerrar_caja(
     datos: SesionCajaCerrar,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_empleado_or_admin),
 ):
@@ -134,6 +143,12 @@ def cerrar_caja(
         ),
         usuario_id=current_user.id,
         nivel=nivel_cierre,
+    )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Caja cerrada • {current_user.nombre_completo}",
+        f"Esperado: Bs. {esperado:.2f} | Real: Bs. {real:.2f} | Dif: Bs. {sesion.diferencia:.2f}",
+        {"tipo": "CAJA_CERRADA", "sesion_id": sesion.id},
     )
     return sesion
 

@@ -7,7 +7,17 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401 - Registra todos los modelos en Base.metadata
-from app.api import auth, bitacora, caja, catalogo, inventario, reportes, usuarios, ventas
+from app.api import (
+    auth,
+    bitacora,
+    caja,
+    catalogo,
+    inventario,
+    notificaciones,
+    reportes,
+    usuarios,
+    ventas,
+)
 from app.core.config import settings
 from app.db.database import Base, SessionLocal, engine, get_db
 from app.db.seed import seed_initial_data
@@ -53,6 +63,7 @@ app.include_router(caja.router)
 app.include_router(ventas.router)
 app.include_router(inventario.router)
 app.include_router(reportes.router)
+app.include_router(notificaciones.router)
 
 
 @app.get("/", tags=["Estado del Sistema"])

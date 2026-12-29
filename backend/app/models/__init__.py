@@ -3,6 +3,7 @@ from app.models.catalogo import Categoria, Proveedor, Producto
 from app.models.venta import Cliente, SesionCaja, Venta, DetalleVenta, MovimientoCaja
 from app.models.inventario import Compra, DetalleCompra, MovimientoInventario
 from app.models.bitacora import BitacoraActividad
+from app.models.notificacion import DispositivoFCM
 
 __all__ = [
     "Rol",
@@ -19,4 +20,5 @@ __all__ = [
     "DetalleCompra",
     "MovimientoInventario",
     "BitacoraActividad",
+    "DispositivoFCM",
 ]
