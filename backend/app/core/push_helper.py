@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.database import SessionLocal
-from app.models.notificacion import DispositivoFCM
+from app.models.notificacion import DispositivoFCM, NotificacionAdmin
 from app.models.usuario import Rol, Usuario
 
 try:
@@ -89,7 +89,21 @@ def enviar_push_admins(
     cuerpo: str,
     data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Envía notificación push a todos los dispositivos activos de Administradores."""
+    """Guarda la notificación en la bandeja del Admin y la envía por FCM a sus teléfonos."""
+    tipo_evento = str((data or {}).get("tipo") or "GENERAL")[:50]
+    try:
+        db.add(
+            NotificacionAdmin(
+                titulo=titulo[:160],
+                cuerpo=cuerpo,
+                tipo=tipo_evento,
+                leida=False,
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+
     dispositivos = obtener_tokens_admins(db)
     tokens = [d.token for d in dispositivos if d.token]
 
@@ -159,9 +173,7 @@ def enviar_push_admins_segundo_plano(
     cuerpo: str,
     data: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Ejecuta el envío push en BackgroundTasks con una sesión propia sin bloquear el POS."""
-    if not _asegurar_firebase():
-        return
+    """Registra la notificación en BD y ejecuta el envío push sin bloquear el POS."""
     db = SessionLocal()
     try:
         enviar_push_admins(db=db, titulo=titulo, cuerpo=cuerpo, data=data)

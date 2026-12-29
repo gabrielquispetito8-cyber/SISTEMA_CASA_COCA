@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base
@@ -23,3 +23,21 @@ class DispositivoFCM(Base):
     )
 
     usuario = relationship("Usuario")
+
+
+class NotificacionAdmin(Base):
+    """Historial persistente de notificaciones enviadas al panel móvil de Administración."""
+
+    __tablename__ = "notificaciones_admin"
+
+    id = Column(Integer, primary_key=True, index=True)
+    titulo = Column(String(160), nullable=False)
+    cuerpo = Column(Text, nullable=False)
+    tipo = Column(String(50), default="GENERAL", nullable=False, index=True)
+    leida = Column(Boolean, default=False, nullable=False, index=True)
+    fecha_creacion = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True,
+    )
