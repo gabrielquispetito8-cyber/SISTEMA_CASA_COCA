@@ -11,6 +11,8 @@ env/
 *.sqlite3
 .env
 backend/.env
+backend/firebase-service-account.json
+*firebase-adminsdk*.json
 backend/uploads/productos/*
 !backend/uploads/productos/.gitkeep
 

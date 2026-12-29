@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session, joinedload
@@ -35,8 +36,7 @@ def _asegurar_firebase() -> bool:
 
     _firebase_intentado = True
     raw_cred = (os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON") or "").strip()
-    if not raw_cred:
-        return False
+    local_json = Path(__file__).resolve().parent.parent.parent / "firebase-service-account.json"
 
     try:
         if firebase_admin._apps:
@@ -44,13 +44,18 @@ def _asegurar_firebase() -> bool:
             return True
 
         cred_obj = None
-        if raw_cred.startswith("{"):
-            cred_obj = credentials.Certificate(json.loads(raw_cred))
-        elif os.path.isfile(raw_cred):
-            cred_obj = credentials.Certificate(raw_cred)
+        if raw_cred:
+            if raw_cred.startswith("{"):
+                cred_obj = credentials.Certificate(json.loads(raw_cred))
+            elif os.path.isfile(raw_cred):
+                cred_obj = credentials.Certificate(raw_cred)
+            else:
+                decoded = base64.b64decode(raw_cred).decode("utf-8")
+                cred_obj = credentials.Certificate(json.loads(decoded))
+        elif local_json.is_file():
+            cred_obj = credentials.Certificate(str(local_json))
         else:
-            decoded = base64.b64decode(raw_cred).decode("utf-8")
-            cred_obj = credentials.Certificate(json.loads(decoded))
+            return False
 
         firebase_admin.initialize_app(cred_obj)
         _firebase_inicializado = True
