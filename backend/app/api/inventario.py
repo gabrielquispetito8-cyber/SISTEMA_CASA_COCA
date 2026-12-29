@@ -1,11 +1,12 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.bitacora_helper import registrar_evento_bitacora
+from app.core.push_helper import enviar_push_admins_segundo_plano
 from app.core.excel_export import (
     ColumnaExcel,
     agregar_hoja_corporativa,
@@ -452,6 +453,7 @@ def _formatear_compra_out(compra: Compra) -> CompraOut:
 @router.post("/compras", response_model=CompraOut, status_code=status.HTTP_201_CREATED)
 def registrar_compra(
     datos: CompraCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin),
 ):
@@ -627,6 +629,12 @@ def registrar_compra(
         ),
         usuario_id=current_user.id,
         nivel="SUCCESS",
+    )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Ingreso de stock • Compra #{compra.id}",
+        f"{resumen_items} • Total: Bs. {total_compra:.2f}",
+        {"tipo": "COMPRA_STOCK", "compra_id": compra.id},
     )
 
     return _formatear_compra_out(compra_cargada)
@@ -814,6 +822,7 @@ def obtener_detalle_compra(
 @router.post("/compras/{compra_id}/anular", response_model=CompraOut)
 def anular_compra(
     compra_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin),
 ):
@@ -892,6 +901,12 @@ def anular_compra(
         usuario_id=current_user.id,
         nivel="WARNING",
     )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Compra anulada • #{compra.id}",
+        f"Se revirtió ingreso de '{prov_nombre}' por Bs. {compra.total_compra:.2f}.",
+        {"tipo": "ANULAR_COMPRA", "compra_id": compra.id},
+    )
 
     return _formatear_compra_out(compra)
 
@@ -903,6 +918,7 @@ def anular_compra(
 )
 def registrar_ajuste_inventario(
     datos: AjusteInventarioCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(require_admin),
 ):
@@ -953,6 +969,25 @@ def registrar_ajuste_inventario(
         usuario_id=current_user.id,
         nivel="WARNING" if tipo == "AJUSTE_SALIDA" else "INFO",
     )
+    signo = "+" if tipo == "AJUSTE_ENTRADA" else "-"
+    titulo_aj = (
+        f"Stock aumentado ({signo}{datos.cantidad} uds.)"
+        if tipo == "AJUSTE_ENTRADA"
+        else f"Ajuste de salida ({signo}{datos.cantidad} uds.)"
+    )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        titulo_aj,
+        f"{producto.nombre}: {stock_anterior} -> {producto.stock_actual} uds. ({datos.referencia})",
+        {"tipo": tipo, "producto_id": producto.id},
+    )
+    if tipo == "AJUSTE_SALIDA" and producto.stock_actual <= (producto.stock_minimo or 0):
+        background_tasks.add_task(
+            enviar_push_admins_segundo_plano,
+            "Alerta de Stock Bajo",
+            f"{producto.nombre} quedó con {producto.stock_actual} uds. (mínimo {producto.stock_minimo}).",
+            {"tipo": "STOCK_BAJO", "producto_id": producto.id},
+        )
     return movimiento
 
 

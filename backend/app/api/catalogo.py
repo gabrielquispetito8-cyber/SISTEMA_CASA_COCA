@@ -2,11 +2,12 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.bitacora_helper import registrar_evento_bitacora
+from app.core.push_helper import enviar_push_admins_segundo_plano
 from app.core.security import require_admin, require_empleado_or_admin
 from app.db.database import get_db
 from app.models.catalogo import Categoria, Producto, Proveedor
@@ -646,6 +647,7 @@ def buscar_por_codigo_barras(
 def crear_producto(
     datos: ProductoCreate,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     admin_actual: Usuario = Depends(require_admin),
 ):
@@ -691,6 +693,12 @@ def crear_producto(
         nivel="SUCCESS",
         request=request,
     )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        "Nuevo producto registrado",
+        f"{producto.nombre} (SKU: {producto.codigo_barras}) • Bs. {producto.precio_venta:.2f} • Stock: {producto.stock_actual} uds.",
+        {"tipo": "NUEVO_PRODUCTO", "producto_id": producto.id},
+    )
 
     return (
         db.query(Producto)
@@ -705,6 +713,7 @@ def actualizar_producto(
     producto_id: int,
     datos: ProductoUpdate,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     admin_actual: Usuario = Depends(require_admin),
 ):
@@ -739,6 +748,7 @@ def actualizar_producto(
         producto.codigo_barras = nuevo_codigo
 
     precio_anterior = producto.precio_venta
+    stock_anterior = producto.stock_actual
 
     campos_actualizables = datos.model_dump(exclude_unset=True)
     campos_actualizables.pop("codigo_barras", None)
@@ -766,6 +776,15 @@ def actualizar_producto(
         nivel="INFO",
         request=request,
     )
+    cambio_stock = ""
+    if stock_anterior != producto.stock_actual:
+        cambio_stock = f" | Stock: {stock_anterior} -> {producto.stock_actual} uds."
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Producto actualizado • {producto.nombre}",
+        f"Precio: Bs. {producto.precio_venta:.2f}{cambio_stock or f' | Stock: {producto.stock_actual} uds.'}",
+        {"tipo": "PRODUCTO_EDITADO", "producto_id": producto.id},
+    )
 
     return (
         db.query(Producto)
@@ -780,6 +799,7 @@ def actualizar_precio_producto(
     producto_id: int,
     datos: ProductoPrecioUpdate,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     admin_actual: Usuario = Depends(require_admin),
 ):
@@ -812,6 +832,12 @@ def actualizar_precio_producto(
         nivel="INFO",
         request=request,
     )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Precio actualizado • {producto.nombre}",
+        f"Venta: Bs. {venta_ant:.2f} -> Bs. {producto.precio_venta:.2f} | Compra: Bs. {producto.precio_compra:.2f}",
+        {"tipo": "PRECIO_ACTUALIZADO", "producto_id": producto.id},
+    )
 
     return (
         db.query(Producto)
@@ -825,6 +851,7 @@ def actualizar_precio_producto(
 def cambiar_estado_producto(
     producto_id: int,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     admin_actual: Usuario = Depends(require_admin),
 ):
@@ -851,6 +878,12 @@ def cambiar_estado_producto(
         usuario_id=admin_actual.id,
         nivel="SUCCESS" if producto.activo else "WARNING",
         request=request,
+    )
+    background_tasks.add_task(
+        enviar_push_admins_segundo_plano,
+        f"Producto {'reactivado' if producto.activo else 'dado de baja'} • {producto.nombre}",
+        f"SKU {producto.codigo_barras} ahora está {'ACTIVO' if producto.activo else 'INACTIVO'}.",
+        {"tipo": accion, "producto_id": producto.id},
     )
 
     return (
